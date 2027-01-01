@@ -653,6 +653,45 @@ class TestSTACRadiometry:
         assert raw.to_array().dtype == np.uint16
         assert np.all(raw.to_array()[0] == 2500)
 
+    def test_earth_search_boa_offset_applied_skips_double_offset(self, tmp_path):
+        item_raw = FakeItem(
+            {
+                "red": write_asset(tmp_path / "red.tif", fill=264),
+                "nir": write_asset(tmp_path / "nir.tif", fill=2822),
+                "scl": write_asset(tmp_path / "scl.tif", fill=4),
+            },
+            properties={
+                "platform": "sentinel-2b",
+                "s2:processing_baseline": "05.11",
+                "earthsearch:boa_offset_applied": True,
+            },
+        )
+        item_raw.assets["red"].extra_fields = {"raster:bands": [{"scale": 0.0001, "offset": -0.1}]}
+        item_raw.assets["nir"].extra_fields = {"raster:bands": [{"scale": 0.0001, "offset": -0.1}]}
+        ds = eeo.io.STACItem(item_raw).load(["red", "nir", "scl"])
+        data = ds.to_array()
+        assert data.dtype == np.float32
+        assert ds.attrs["radiometry"] == "reflectance"
+        assert ds.attrs["stac_scaling"] == {"red": (0.0001, 0.0), "nir": (0.0001, 0.0)}
+        assert np.allclose(data[0], 0.0264)
+        assert np.allclose(data[1], 0.2822)
+        assert np.all(data[2] == 4.0)
+
+    def test_earth_search_boa_offset_applied_skips_baseline_offset(self, tmp_path):
+        item = eeo.io.STACItem(
+            FakeItem(
+                {"B04": write_asset(tmp_path / "B04.tif", fill=300)},
+                properties={
+                    "platform": "Sentinel-2B",
+                    "s2:processing_baseline": "05.11",
+                    "earthsearch:boa_offset_applied": True,
+                },
+            )
+        )
+        ds = item.load(["B04"])
+        assert ds.attrs["band_offsets"] == {}
+        assert np.allclose(ds.to_array()[0], 0.03)
+
     def test_planetary_computer_post_0400_baseline_scaling(self, tmp_path):
         item = eeo.io.STACItem(
             FakeItem(

@@ -292,6 +292,7 @@ def _radiometry_attrs(
     assets: Mapping[str, Any],
     keys: Sequence[str],
     sensor_attrs: Mapping[str, Any],
+    properties: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """Build ``band_ids`` and scaling attrs from STAC item/asset metadata.
 
@@ -299,9 +300,20 @@ def _radiometry_attrs(
     catalog supplied enough information to convert digital numbers to physical
     units (either ``raster:bands`` scale/offset or a Sentinel-2 processing
     baseline).
+
+    When an Earth Search Sentinel-2 item sets
+    ``earthsearch:boa_offset_applied: true``, the ``-1000`` BOA offset is
+    already baked into the stored DN values even though ``raster:bands`` may
+    still advertise ``offset: -0.1``; the offset is forced to ``0.0`` to avoid
+    subtracting it twice.
     """
     mission = sensor_attrs.get("mission")
     table = _band_table_for_mission(mission if isinstance(mission, str) else None)
+    boa_offset_applied = (
+        mission == "Sentinel-2"
+        and properties is not None
+        and properties.get("earthsearch:boa_offset_applied") is True
+    )
 
     band_ids: list[str] = []
     stac_scaling: dict[str, tuple[float, float]] = {}
@@ -319,7 +331,10 @@ def _radiometry_attrs(
             continue
         pair = _asset_raster_scaling(assets[key])
         if pair is not None:
-            stac_scaling[key] = pair
+            scale, offset = pair
+            if boa_offset_applied:
+                offset = 0.0
+            stac_scaling[key] = (scale, offset)
 
     attrs: dict[str, Any] = {}
     if table is not None:
@@ -337,7 +352,7 @@ def _radiometry_attrs(
             baseline_num = float("nan")
         if baseline_num == baseline_num:  # not NaN
             attrs["quantification_value"] = _S2_DEFAULT_QUANTIFICATION
-            if baseline_num >= 4.0:
+            if baseline_num >= 4.0 and not boa_offset_applied:
                 attrs["band_offsets"] = {
                     info.band_id: _S2_POST_0400_OFFSET
                     for info in resolved_infos
@@ -741,7 +756,9 @@ class STACItem:
         )
 
         sensor_attrs = _sensor_attrs(self.properties)
-        rad_attrs, has_scaling = _radiometry_attrs(self.assets, keys, sensor_attrs)
+        rad_attrs, has_scaling = _radiometry_attrs(
+            self.assets, keys, sensor_attrs, properties=self.properties
+        )
 
         dataset = load_array(
             stacked,
