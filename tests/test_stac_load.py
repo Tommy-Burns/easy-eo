@@ -58,8 +58,9 @@ def utm_to_wgs84(minx, miny, maxx, maxy):
 
 
 class FakeAsset:
-    def __init__(self, href):
+    def __init__(self, href, extra_fields=None):
         self.href = str(href)
+        self.extra_fields = {} if extra_fields is None else dict(extra_fields)
 
 
 class FakeItem:
@@ -617,3 +618,120 @@ class TestSensorProvenance:
         item = eeo.io.STACItem(FakeItem(assets, item_id="LC09_TEST", collection="landsat-c2-l2"))
         with pytest.raises(ValidationError, match="which Landsat took the scene"):
             item.load(["red", "qa_pixel"]).mask_clouds()
+
+
+# --------------------------------------------------------------------------
+# Radiometric conversion from STAC metadata
+# --------------------------------------------------------------------------
+class TestSTACRadiometry:
+    """Earth Search raster:bands and Planetary Computer baseline scaling."""
+
+    def test_earth_search_raster_bands_scale_and_offset(self, tmp_path):
+        item_raw = FakeItem(
+            {
+                "red": write_asset(tmp_path / "red.tif", fill=2500),
+                "nir": write_asset(tmp_path / "nir.tif", fill=5000),
+                "scl": write_asset(tmp_path / "scl.tif", fill=4),
+            },
+            properties={"platform": "sentinel-2b"},
+        )
+        item_raw.assets["red"].extra_fields = {"raster:bands": [{"scale": 0.0001, "offset": -0.1}]}
+        item_raw.assets["nir"].extra_fields = {"raster:bands": [{"scale": 0.0001, "offset": -0.1}]}
+        item = eeo.io.STACItem(item_raw)
+
+        ds = item.load(["red", "nir", "scl"])
+        data = ds.to_array()
+        assert data.dtype == np.float32
+        assert np.isnan(ds.get_metadata()["nodata"])
+        assert ds.attrs["radiometry"] == "reflectance"
+        assert ds.attrs["band_ids"] == ["B04", "B08", "SCL"]
+        assert np.allclose(data[0], 0.15)
+        assert np.allclose(data[1], 0.40)
+        assert np.all(data[2] == 4.0)
+
+        raw = item.load(["red", "nir", "scl"], reflectance=False)
+        assert raw.to_array().dtype == np.uint16
+        assert np.all(raw.to_array()[0] == 2500)
+
+    def test_planetary_computer_post_0400_baseline_scaling(self, tmp_path):
+        item = eeo.io.STACItem(
+            FakeItem(
+                {
+                    "B04": write_asset(tmp_path / "B04.tif", fill=3000),
+                    "B08": write_asset(tmp_path / "B08.tif", fill=5500),
+                    "SCL": write_asset(tmp_path / "SCL.tif", fill=9),
+                },
+                properties={"platform": "Sentinel-2A", "processing:version": "05.11"},
+            )
+        )
+
+        ds = item.load(["B04", "B08", "SCL"])
+        data = ds.to_array()
+        assert data.dtype == np.float32
+        assert ds.attrs["radiometry"] == "reflectance"
+        assert np.allclose(data[0], 0.20)
+        assert np.allclose(data[1], 0.45)
+        assert np.all(data[2] == 9.0)
+
+    def test_planetary_computer_pre_0400_baseline_has_no_offset(self, tmp_path):
+        item = eeo.io.STACItem(
+            FakeItem(
+                {"B04": write_asset(tmp_path / "B04.tif", fill=3000)},
+                properties={"platform": "Sentinel-2B", "s2:processing_baseline": "02.12"},
+            )
+        )
+
+        ds = item.load(["B04"])
+        assert np.allclose(ds.to_array()[0], 0.30)
+
+    def test_landsat_stac_reflectance_and_thermal_raster_bands(self, tmp_path):
+        item_raw = FakeItem(
+            {
+                "red": write_asset(tmp_path / "red.tif", fill=15000),
+                "lwir11": write_asset(tmp_path / "st.tif", fill=44178),
+                "qa_pixel": write_asset(tmp_path / "qa.tif", fill=21824),
+            },
+            properties={"platform": "landsat-9"},
+            item_id="LC09_TEST",
+            collection="landsat-c2-l2",
+        )
+        item_raw.assets["red"].extra_fields = {"raster:bands": [{"scale": 2.75e-5, "offset": -0.2}]}
+        item_raw.assets["lwir11"].extra_fields = {
+            "raster:bands": [{"scale": 0.00341802, "offset": 149.0}]
+        }
+        ds = eeo.io.STACItem(item_raw).load(["red", "lwir11", "qa_pixel"])
+        data = ds.to_array()
+        assert ds.attrs["radiometry"] == "reflectance+temperature"
+        assert ds.attrs["units"] == {"red": "reflectance", "lwir11": "K"}
+        assert ds.attrs["band_ids"] == ["SR_B4", "ST_B10", "QA_PIXEL"]
+        assert np.allclose(data[0], 15000 * 2.75e-5 - 0.2)
+        assert np.allclose(data[1], 44178 * 0.00341802 + 149.0, atol=1e-4)
+        assert np.all(data[2] == 21824.0)
+
+    def test_from_stac_forwards_reflectance_flag(self, tmp_path):
+        pre = FakeItem(
+            {"B04": write_asset(tmp_path / "pre.tif", fill=2000)},
+            timestamp=dt.datetime(2021, 6, 1, tzinfo=UTC),
+            properties={"platform": "Sentinel-2A", "processing:version": "03.00"},
+            item_id="PRE",
+        )
+        post = FakeItem(
+            {"B04": write_asset(tmp_path / "post.tif", fill=3000)},
+            timestamp=dt.datetime(2022, 6, 1, tzinfo=UTC),
+            properties={"platform": "Sentinel-2A", "processing:version": "04.00"},
+            item_id="POST",
+        )
+        with pytest.warns(UserWarning, match="baseline 04.00"):
+            ts = eeo.EEOTimeSeries.from_stac([eeo.io.STACItem(pre), eeo.io.STACItem(post)], ["B04"])
+        assert np.allclose(ts[0].to_array()[0], 0.20)
+        assert np.allclose(ts[1].to_array()[0], 0.20)
+        assert ts[0].attrs["radiometry"] == "reflectance"
+        assert ts[1].attrs["radiometry"] == "reflectance"
+
+        with pytest.warns(UserWarning, match="baseline 04.00"):
+            raw_ts = eeo.EEOTimeSeries.from_stac(
+                [eeo.io.STACItem(pre), eeo.io.STACItem(post)], ["B04"], reflectance=False
+            )
+        assert raw_ts[0].to_array().dtype == np.uint16
+        assert np.all(raw_ts[0].to_array()[0] == 2000)
+        assert np.all(raw_ts[1].to_array()[0] == 3000)

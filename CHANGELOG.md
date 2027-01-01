@@ -30,6 +30,10 @@ are called out under a **Breaking** heading.
   bands pass through unchanged, per-band `attrs["units"]` and
   `attrs["radiometry"]` are recorded, and missing coefficients or repeated
   conversions raise `ValidationError`.
+- `STACItem.load()` and `EEOTimeSeries.from_stac()` now accept
+  `reflectance: bool = True`, record `band_ids` in `attrs`, and apply
+  radiometric conversion automatically when the catalog provides per-asset
+  `raster:bands` (`scale`/`offset`) or a Sentinel-2 processing baseline.
 
 ## [0.6.0] - 2026-09-28
 

@@ -180,6 +180,55 @@ def _landsat_transform(info: BandInfo, attrs: Mapping[str, Any]) -> _BandTransfo
     return _BandTransform(kind=info.kind, scale=mult, offset=add, unit="reflectance")
 
 
+def _stac_scaling_for(
+    attrs: Mapping[str, Any],
+    band_index: int,
+    band_names: list[str | None],
+    info: BandInfo | None,
+) -> _BandTransform | None:
+    """Build a conversion spec from STAC ``raster:bands`` scaling, if present."""
+    stac_scaling = attrs.get("stac_scaling")
+    if not isinstance(stac_scaling, Mapping) or not stac_scaling:
+        return None
+    if info is not None and info.kind in ("quality", "ancillary"):
+        return _BandTransform(kind=info.kind)
+
+    candidates: list[str] = []
+    stac_assets = attrs.get("stac_assets")
+    if isinstance(stac_assets, (list, tuple)) and band_index < len(stac_assets):
+        asset_key = stac_assets[band_index]
+        if isinstance(asset_key, str):
+            candidates.append(asset_key)
+    if band_index < len(band_names):
+        name = band_names[band_index]
+        if isinstance(name, str):
+            candidates.append(name)
+    if info is not None:
+        candidates.append(info.band_id)
+        candidates.append(info.common_name)
+
+    for candidate in candidates:
+        if candidate in stac_scaling:
+            pair = stac_scaling[candidate]
+            if not (isinstance(pair, (list, tuple)) and len(pair) == 2):
+                raise ValidationError(
+                    f"attrs['stac_scaling'][{candidate!r}] must be a (scale, offset) pair; "
+                    f"got {pair!r}"
+                )
+            try:
+                scale, offset = float(pair[0]), float(pair[1])
+            except (TypeError, ValueError) as err:
+                raise ValidationError(
+                    f"STAC scaling coefficients for {candidate!r} must be numbers; got {pair!r}"
+                ) from err
+            kind = info.kind if info is not None else "reflectance"
+            unit = "K" if kind == "temperature" else "reflectance"
+            return _BandTransform(kind=kind, scale=scale, offset=offset, unit=unit)
+
+    # Asset declared no raster:bands scale/offset (e.g. an unscaled mask/visual asset).
+    return _BandTransform(kind=info.kind if info is not None else "ancillary")
+
+
 def _resolve_plan(ds: EEORasterDataset) -> list[_BandTransform]:
     """Build the per-band conversion plan from ``ds.attrs`` and band identity."""
     attrs = ds.attrs
@@ -191,7 +240,10 @@ def _resolve_plan(ds: EEORasterDataset) -> list[_BandTransform]:
         )
 
     sensor = _sensor_table(attrs.get("mission"))
-    if sensor is None:
+    has_stac_scaling = isinstance(attrs.get("stac_scaling"), Mapping) and bool(
+        attrs["stac_scaling"]
+    )
+    if sensor is None and not has_stac_scaling:
         raise ValidationError(
             "cannot convert dataset to reflectance: radiometric coefficients are missing "
             "from attrs (no recognised 'mission' or scaling metadata). Plain GeoTIFFs and "
@@ -199,14 +251,27 @@ def _resolve_plan(ds: EEORasterDataset) -> list[_BandTransform]:
             "or load_landsat()."
         )
 
-    family, table = sensor
     band_ids = attrs.get("band_ids")
     band_names = ds.band_names
     count = ds.get_count()
 
     plan: list[_BandTransform] = []
     for idx in range(count):
-        info = _band_info(table, idx, band_ids, band_names)
+        info: BandInfo | None = None
+        if sensor is not None:
+            family, table = sensor
+            try:
+                info = _band_info(table, idx, band_ids, band_names)
+            except ValidationError:
+                if not has_stac_scaling:
+                    raise
+        if has_stac_scaling:
+            step = _stac_scaling_for(attrs, idx, band_names, info)
+            assert step is not None
+            plan.append(step)
+            continue
+        assert sensor is not None and info is not None
+        family, _table = sensor
         if family == "sentinel2":
             plan.append(_sentinel2_transform(info, attrs))
         else:

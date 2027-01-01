@@ -699,6 +699,7 @@ class EEOTimeSeries(Sequence[EEORasterDataset]):
         crop: bool = True,
         mask: bool = False,
         resampling: ResamplingMethod | Any = "nearest",
+        reflectance: bool = True,
         cache: bool | StrPath = True,
         chunks: ChunkSpec | None = None,
         auto_align: bool = False,
@@ -735,6 +736,10 @@ class EEOTimeSeries(Sequence[EEORasterDataset]):
         resampling : str or rasterio.enums.Resampling, default "nearest"
             Method used where an asset must be resampled onto the first
             asset's grid. Nearest by default so values are never blended.
+        reflectance : bool, default True
+            Passed to :meth:`eeo.io.STACItem.load`. When True and items carry
+            scaling metadata, converts optical bands to ``float32`` surface
+            reflectance and thermal bands to Kelvin.
         cache : bool or str or path-like, default True
             Where the scenes live once read. True writes each scene to a
             temporary directory and reopens it from there, so the series holds
@@ -854,7 +859,14 @@ class EEOTimeSeries(Sequence[EEORasterDataset]):
             # Iterated as the (timestamp, item) pairs built above, so the
             # timestamp is known to be present rather than rechecked here.
             for index, (stamp, item) in enumerate(dated):
-                scene = item.load(assets, bbox=bbox, crop=crop, mask=mask, resampling=resampling)
+                scene = item.load(
+                    assets,
+                    bbox=bbox,
+                    crop=crop,
+                    mask=mask,
+                    resampling=resampling,
+                    reflectance=reflectance,
+                )
                 if directory is not None:
                     scene = _through_file(scene, directory, index, chunks, timestamp=stamp)
                     scene._keepalive = holder
