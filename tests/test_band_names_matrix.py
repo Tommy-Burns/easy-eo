@@ -444,6 +444,9 @@ def test_every_bound_op_is_covered_by_this_module():
             "plot_composite",
             "stack",
             "mosaic",
+            # Band-name preservation is tested in test_radiometry.py instead:
+            # to_reflectance needs mission scaling metadata and band identities.
+            "to_reflectance",
         }
     )
     assert bound - covered == set()
