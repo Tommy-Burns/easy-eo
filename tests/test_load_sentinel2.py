@@ -53,19 +53,27 @@ def safe(tmp_path):
 class TestValuesAndNaming:
     """A load returns the product's own numbers under common band names."""
 
-    def test_bands_come_back_as_stored_digital_numbers(self, safe):
+    def test_bands_come_back_as_reflectance_by_default(self, safe):
         scene = eeo.load_sentinel2(safe, ["red", "nir"])
+        array = scene.to_array()
+        assert array.dtype == np.float32
+        assert np.isnan(scene.get_metadata()["nodata"])
+        assert scene.attrs["radiometry"] == "reflectance"
+        assert array[0][0, 0] == pytest.approx((FILL["B04"] - 1000.0) / 10000.0)
+        assert array[1][0, 0] == pytest.approx((FILL["B08"] - 1000.0) / 10000.0)
+
+    def test_bands_come_back_as_stored_digital_numbers_when_requested(self, safe):
+        scene = eeo.load_sentinel2(safe, ["red", "nir"], reflectance=False)
         array = scene.to_array()
         assert array.dtype == np.uint16
         assert array[0][0, 0] == FILL["B04"]
         assert array[1][0, 0] == FILL["B08"]
 
-    def test_values_match_reading_the_image_directly(self, safe):
-        # The contract: what a GIS shows is what comes back.
+    def test_values_match_reading_the_image_directly_with_reflectance_false(self, safe):
         direct = safe / "GRANULE" / GRANULE / "IMG_DATA" / "R10m" / f"{STEM}_B04_10m.jp2"
         with rio.open(direct) as src:
             expected = src.read(1)
-        got = eeo.load_sentinel2(safe, ["red"]).to_array()[0]
+        got = eeo.load_sentinel2(safe, ["red"], reflectance=False).to_array()[0]
         assert np.array_equal(got, expected)
 
     def test_band_names_are_common_names(self, safe):
@@ -75,7 +83,7 @@ class TestValuesAndNaming:
         assert eeo.load_sentinel2(safe, ["B04", "B08"]).band_names == ["red", "nir"]
 
     def test_order_follows_the_request(self, safe):
-        scene = eeo.load_sentinel2(safe, ["nir", "red"])
+        scene = eeo.load_sentinel2(safe, ["nir", "red"], reflectance=False)
         assert scene.band_names == ["nir", "red"]
         assert scene.to_array()[0][0, 0] == FILL["B08"]
 
@@ -116,7 +124,7 @@ class TestResolution:
         assert scene.to_array().shape == (2, SIZE_10M // 2, SIZE_10M // 2)
 
     def test_coarse_band_is_warped_onto_the_fine_grid(self, safe):
-        scene = eeo.load_sentinel2(safe, ["red", "swir16"], resolution=10)
+        scene = eeo.load_sentinel2(safe, ["red", "swir16"], resolution=10, reflectance=False)
         array = scene.to_array()
         assert array.shape == (2, SIZE_10M, SIZE_10M)
         assert array[1][0, 0] == FILL["B11"]
@@ -124,7 +132,7 @@ class TestResolution:
     def test_order_is_restored_when_a_coarse_band_leads(self, safe):
         # swir16 cannot define a 10 m grid, so red leads internally; the
         # caller's order must survive that.
-        scene = eeo.load_sentinel2(safe, ["swir16", "red"], resolution=10)
+        scene = eeo.load_sentinel2(safe, ["swir16", "red"], resolution=10, reflectance=False)
         assert scene.band_names == ["swir16", "red"]
         array = scene.to_array()
         assert array[0][0, 0] == FILL["B11"]
@@ -217,7 +225,9 @@ class TestChaining:
     def test_ndvi_by_band_name(self, safe):
         scene = eeo.load_sentinel2(safe, ["red", "nir"])
         ndvi = scene.ndvi(red="red", nir="nir")
-        expected = (FILL["B08"] - FILL["B04"]) / (FILL["B08"] + FILL["B04"])
+        red = (FILL["B04"] - 1000.0) / 10000.0
+        nir = (FILL["B08"] - 1000.0) / 10000.0
+        expected = (nir - red) / (nir + red)
         assert ndvi.to_array()[0][0, 0] == pytest.approx(expected, abs=1e-6)
 
     def test_names_survive_a_save_and_reload(self, safe, tmp_path):
@@ -259,7 +269,7 @@ class TestPartialOverlap:
             ULY,
             densify_pts=21,
         )
-        scene = eeo.load_sentinel2(safe, ["red"], bbox=straddling)
+        scene = eeo.load_sentinel2(safe, ["red"], bbox=straddling, reflectance=False)
         height, width = scene.to_array().shape[-2:]
         assert 0 < height < SIZE_10M and 0 < width < SIZE_10M
         # The window starts at the tile's own corner, not at the requested one.
@@ -288,15 +298,17 @@ class TestNodata:
         with rio.open(path) as src:
             assert src.nodata is None
 
-    def test_a_load_reports_the_declared_fill_value(self, safe):
-        ds = eeo.load_sentinel2(safe, bands=["red", "nir"])
-        assert ds.get_metadata()["nodata"] == 0
+    def test_a_load_reports_nan_nodata_for_reflectance_and_raw_sentinel_otherwise(self, safe):
+        refl = eeo.load_sentinel2(safe, bands=["red", "nir"])
+        raw = eeo.load_sentinel2(safe, bands=["red", "nir"], reflectance=False)
+        assert np.isnan(refl.get_metadata()["nodata"])
+        assert raw.get_metadata()["nodata"] == 0
 
     @pytest.mark.parametrize("bands", [["red"], ["red", "scl"], ["scl", "red"], ["scl"]])
     def test_the_value_does_not_depend_on_band_order(self, safe, bands):
         # The first source read supplies nodata, so a value that came from an
         # image tag would vary with which band led.
-        assert eeo.load_sentinel2(safe, bands=bands).get_metadata()["nodata"] == 0
+        assert eeo.load_sentinel2(safe, bands=bands, reflectance=False).get_metadata()["nodata"] == 0
 
     def test_a_product_declaring_nothing_still_loads(self, tmp_path):
         # No nodata anywhere is a legitimate product, not an error, and must
@@ -323,12 +335,16 @@ class TestNodata:
             return stacked, grid, 65535, names
 
         monkeypatch.setattr(products, "read_onto_common_grid", declares_nodata)
-        assert eeo.load_sentinel2(safe, bands=["red"]).get_metadata()["nodata"] == 65535
+        assert (
+            eeo.load_sentinel2(safe, bands=["red"], reflectance=False).get_metadata()["nodata"]
+            == 65535
+        )
 
     def test_the_scene_can_be_masked_without_being_told_the_fill_value(self, safe):
-        # The end the fix exists for: mask_clouds refused outright before,
-        # because an integer raster with no declared nodata has no value a
-        # masked pixel could hold.
-        out = eeo.load_sentinel2(safe, bands=["red", "scl"]).mask_clouds()
-        assert out.get_metadata()["nodata"] == 0
-        assert (out.read()[0] == 0).any(), "the fixture's cloudy half was not masked"
+        # Default reflectance load masks clouds to NaN; raw load masks to 0.
+        refl_out = eeo.load_sentinel2(safe, bands=["red", "scl"]).mask_clouds()
+        assert np.isnan(refl_out.get_metadata()["nodata"])
+        assert np.isnan(refl_out.read()[0]).any(), "the fixture's cloudy half was not masked"
+        raw_out = eeo.load_sentinel2(safe, bands=["red", "scl"], reflectance=False).mask_clouds()
+        assert raw_out.get_metadata()["nodata"] == 0
+        assert (raw_out.read()[0] == 0).any(), "the fixture's cloudy half was not masked"

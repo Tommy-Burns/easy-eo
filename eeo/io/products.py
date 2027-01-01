@@ -12,11 +12,11 @@ what it means on any sensor, where band 4 does not — and it is the same call o
 Landsat, where ``"red"`` is band 4 on Landsat 8 and band 3 on Landsat 7: see
 :mod:`eeo.io._bands`.
 
-**Values are the product's stored integers** — the digital numbers a GIS shows,
-not reflectance. Converting them is a documented one-liner rather than a
-default, because the default here is to read what the file holds. See the
-loading guide for the per-mission encodings; the coefficients for the product
-in hand are carried on the result's ``attrs``.
+**Values are converted to physical units by default** (``reflectance=True``):
+surface reflectance as ``float32`` (with nodata as ``NaN``), and Landsat
+surface temperature bands in Kelvin. Pass ``reflectance=False`` to read the
+product's stored digital numbers instead — the values a GIS shows — with the
+product's scaling coefficients always carried on ``attrs``.
 
 Only surface-reflectance levels are read: Sentinel-2 Level-2A and Landsat
 Level-2 (``L2SP``/``L2SR``). Their top-of-atmosphere counterparts hold
@@ -111,6 +111,7 @@ def load_sentinel2(
     resolution: int | None = None,
     resampling: ResamplingMethod | Any = "nearest",
     level: str | None = None,
+    reflectance: bool = True,
 ) -> EEORasterDataset:
     """Load bands from a downloaded Sentinel-2 Level-2A product.
 
@@ -146,15 +147,24 @@ def load_sentinel2(
     level : str or None, default None
         Assert the processing level rather than detecting it. The manifest is
         the authority, so this raises if it disagrees.
+    reflectance : bool, default True
+        If True, convert reflectance bands to ``float32`` surface reflectance
+        using the manifest's ``BOA_QUANTIFICATION_VALUE`` and per-band
+        ``BOA_ADD_OFFSET`` (with nodata masked to ``NaN`` before arithmetic;
+        quality and ancillary bands pass through unscaled). If False, return
+        the product's stored ``uint16`` digital numbers unchanged.
 
     Returns
     -------
     EEORasterDataset
-        Rasterio-backed dataset holding the requested bands as the product's
-        own ``uint16`` digital numbers — the values a GIS shows, not
-        reflectance. Carries the tile's CRS, a transform matching the requested
-        window, the first band's nodata value, the granule's acquisition time
-        as ``timestamp``, common names as ``band_names``, and the product's
+        Rasterio-backed dataset holding the requested bands. With
+        ``reflectance=True`` (the default), reflectance bands are ``float32``
+        surface reflectance with ``nodata=nan`` (when the product declares
+        nodata); with ``reflectance=False``, they are the product's stored
+        ``uint16`` digital numbers. A quality/ancillary-only request keeps its
+        stored integer dtype either way. Carries the tile's CRS, a transform
+        matching the requested window, the granule's acquisition time as
+        ``timestamp``, common names as ``band_names``, and the product's
         identity plus its reflectance coefficients in ``attrs``.
 
     Raises
@@ -173,6 +183,12 @@ def load_sentinel2(
     Holds the requested window in memory. A ``bbox`` is what keeps that
     bounded; without one, an all-band load of a whole tile will not fit on a
     laptop.
+
+    With ``reflectance=True`` (the default), the output is ``float32``; note
+    that :func:`~eeo.core.streaming.valid_percentiles` (used by
+    ``normalize_percentile`` and ``get_percentile_pixel``) only streams exact
+    histograms for integer rasters and reads floating-point bands in full. Pass
+    ``reflectance=False`` if you specifically need raw integer digital numbers.
 
     Reading straight from the ``.zip`` costs something: a deflated member is
     decompressed from its own start, so a small window of one band still pays
@@ -259,7 +275,10 @@ def load_sentinel2(
         },
         band_names=[band.common_name for band in resolved],
     )
-    return dataset.to_rasterio()
+    result = dataset.to_rasterio()
+    if reflectance:
+        return result.to_reflectance()
+    return result
 
 
 def _landsat_image_path(product: LandsatProduct, band: BandInfo) -> str:
@@ -280,6 +299,7 @@ def load_landsat(
     *,
     bbox: Sequence[float] | None = None,
     level: str | None = None,
+    reflectance: bool = True,
 ) -> EEORasterDataset:
     """Load bands from a downloaded Landsat Collection 2 Level-2 product.
 
@@ -311,14 +331,24 @@ def load_landsat(
     level : str or None, default None
         Assert the processing level rather than detecting it. The metadata is
         the authority, so this raises if it disagrees.
+    reflectance : bool, default True
+        If True, convert surface-reflectance bands to ``float32`` reflectance
+        and surface-temperature bands (``ST_B10`` / ``ST_B6``) to Kelvin using
+        the metadata scaling coefficients (with nodata masked to ``NaN`` before
+        arithmetic; quality and ancillary bands pass through unscaled). If
+        False, return the product's stored ``uint16`` digital numbers unchanged.
 
     Returns
     -------
     EEORasterDataset
-        Rasterio-backed dataset holding the requested bands as the product's
-        own ``uint16`` digital numbers — the values a GIS shows, not
-        reflectance or kelvin. Carries the scene's CRS, a transform matching
-        the requested window, a nodata value, the acquisition time as
+        Rasterio-backed dataset holding the requested bands. With
+        ``reflectance=True`` (the default), reflectance bands are ``float32``
+        surface reflectance and thermal bands are ``float32`` Kelvin with
+        ``nodata=nan`` (when the product declares nodata); with
+        ``reflectance=False``, they are the product's stored ``uint16`` digital
+        numbers. A quality/ancillary-only request keeps its stored integer
+        dtype either way. Carries the scene's CRS, a transform matching the
+        requested window, a nodata value, the acquisition time as
         ``timestamp``, common names as ``band_names``, and the product's
         identity plus its scaling coefficients in ``attrs``.
 
@@ -363,6 +393,12 @@ def load_landsat(
 
     Holds the requested window in memory. A ``bbox`` is what keeps that
     bounded.
+
+    With ``reflectance=True`` (the default), the output is ``float32``; note
+    that :func:`~eeo.core.streaming.valid_percentiles` (used by
+    ``normalize_percentile`` and ``get_percentile_pixel``) only streams exact
+    histograms for integer rasters and reads floating-point bands in full. Pass
+    ``reflectance=False`` if you specifically need raw integer digital numbers.
 
     Examples
     --------
@@ -418,4 +454,7 @@ def load_landsat(
         },
         band_names=[band.common_name for band in resolved],
     )
-    return dataset.to_rasterio()
+    result = dataset.to_rasterio()
+    if reflectance:
+        return result.to_reflectance()
+    return result

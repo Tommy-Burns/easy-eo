@@ -62,18 +62,27 @@ class TestLoading:
         assert scene.get_transform()[0] == RES
         assert scene.get_transform()[2] == ULX
 
-    def test_values_are_the_stored_digital_numbers(self, product):
-        got = eeo.load_landsat(product, ["red"]).to_array()[0]
+    def test_values_are_reflectance_by_default(self, product):
+        scene = eeo.load_landsat(product, ["red"])
+        got = scene.to_array()[0]
+        assert got.dtype == np.float32
+        assert np.isnan(scene.get_metadata()["nodata"])
+        assert scene.attrs["radiometry"] == "reflectance"
+        assert scene.attrs["units"] == {"red": "reflectance"}
+        np.testing.assert_allclose(got, OLI_BANDS["SR_B4"] * 2.75e-5 - 0.2, rtol=1e-6, atol=1e-6)
+
+    def test_values_are_the_stored_digital_numbers_when_requested(self, product):
+        got = eeo.load_landsat(product, ["red"], reflectance=False).to_array()[0]
+        assert got.dtype == np.uint16
         assert np.all(got == OLI_BANDS["SR_B4"])
 
     def test_the_values_match_the_file_on_disk_unscaled(self, product):
-        # The claim the whole "raw digital numbers by default" decision rests
-        # on: a load returns what the file holds, the values a GIS shows, with
-        # no scale or offset applied anywhere in the chain.
         direct = product / f"{L9_ID}_SR_B4.TIF"
         with rio.open(direct) as src:
             stored = src.read(1)
-        np.testing.assert_array_equal(eeo.load_landsat(product, ["red"]).to_array()[0], stored)
+        np.testing.assert_array_equal(
+            eeo.load_landsat(product, ["red"], reflectance=False).to_array()[0], stored
+        )
 
     def test_band_names_are_the_common_names(self, product):
         assert eeo.load_landsat(product, ["red", "nir08"]).band_names == ["red", "nir08"]
@@ -82,7 +91,7 @@ class TestLoading:
         assert eeo.load_landsat(product, ["SR_B4", "B5"]).band_names == ["red", "nir08"]
 
     def test_band_order_follows_the_request(self, product):
-        scene = eeo.load_landsat(product, ["nir08", "red"])
+        scene = eeo.load_landsat(product, ["nir08", "red"], reflectance=False)
         assert scene.band_names == ["nir08", "red"]
         assert scene.to_array()[0].max() == OLI_BANDS["SR_B5"]
         assert scene.to_array()[1].max() == OLI_BANDS["SR_B4"]
@@ -100,18 +109,28 @@ class TestLoading:
     def test_a_thermal_band_loads_beside_a_reflectance_one(self, product):
         scene = eeo.load_landsat(product, ["red", "lwir11"])
         assert scene.band_names == ["red", "lwir11"]
-        assert scene.to_array()[1].max() == OLI_BANDS["ST_B10"]
+        assert scene.attrs["radiometry"] == "reflectance+temperature"
+        assert scene.attrs["units"] == {"red": "reflectance", "lwir11": "K"}
+        assert scene.to_array()[1].max() == pytest.approx(
+            OLI_BANDS["ST_B10"] * 0.00341802 + 149.0, abs=1e-4
+        )
 
 
 class TestOneLoaderAcrossMissions:
     """The same band names reach different band numbers on different sensors."""
 
     def test_red_is_band_4_on_landsat_9(self, product):
-        assert eeo.load_landsat(product, ["red"]).to_array()[0].max() == OLI_BANDS["SR_B4"]
+        assert (
+            eeo.load_landsat(product, ["red"], reflectance=False).to_array()[0].max()
+            == OLI_BANDS["SR_B4"]
+        )
 
     def test_red_is_band_3_on_landsat_7(self, tmp_path):
         seven = build_product(tmp_path, product_id=L7_ID)
-        assert eeo.load_landsat(seven, ["red"]).to_array()[0].max() == TM_BANDS["SR_B3"]
+        assert (
+            eeo.load_landsat(seven, ["red"], reflectance=False).to_array()[0].max()
+            == TM_BANDS["SR_B3"]
+        )
 
     def test_the_same_request_works_on_both(self, tmp_path):
         nine = build_product(tmp_path, product_id=L9_ID)
@@ -129,7 +148,7 @@ class TestOneLoaderAcrossMissions:
 
     def test_landsat_7_thermal_is_band_6(self, tmp_path):
         seven = build_product(tmp_path, product_id=L7_ID)
-        scene = eeo.load_landsat(seven, ["lwir"])
+        scene = eeo.load_landsat(seven, ["lwir"], reflectance=False)
         assert scene.to_array()[0].max() == TM_BANDS["ST_B6"]
 
     def test_a_landsat_9_band_name_is_refused_on_landsat_7(self, tmp_path):
@@ -143,18 +162,19 @@ class TestOneLoaderAcrossMissions:
 class TestNodata:
     """The result's nodata describes the imagery, not a quality raster."""
 
-    def test_imagery_fill_is_zero(self, product):
-        assert eeo.load_landsat(product, ["red"]).get_metadata()["nodata"] == 0
+    def test_imagery_fill_is_zero_raw_and_nan_for_reflectance(self, product):
+        assert eeo.load_landsat(product, ["red"], reflectance=False).get_metadata()["nodata"] == 0
+        assert np.isnan(eeo.load_landsat(product, ["red"]).get_metadata()["nodata"])
 
     def test_a_leading_quality_band_does_not_supply_nodata(self, product):
         # QA_PIXEL declares 1; asking for it first must not make 1 the fill
         # value of the reflectance band travelling with it.
-        scene = eeo.load_landsat(product, ["qa_pixel", "red"])
+        scene = eeo.load_landsat(product, ["qa_pixel", "red"], reflectance=False)
         assert scene.band_names == ["qa_pixel", "red"]
         assert scene.get_metadata()["nodata"] == 0
 
     def test_quality_values_survive_being_read_second(self, product):
-        scene = eeo.load_landsat(product, ["qa_pixel", "red"])
+        scene = eeo.load_landsat(product, ["qa_pixel", "red"], reflectance=False)
         assert scene.to_array()[0].max() == OLI_BANDS["QA_PIXEL"]
         assert scene.to_array()[1].max() == OLI_BANDS["SR_B4"]
 
@@ -193,7 +213,7 @@ class TestCropping:
     def test_bbox_reads_a_smaller_window(self, product):
         quarter = (ULX, ULY - SIZE / 2 * RES, ULX + SIZE / 2 * RES, ULY)
         bounds = transform_bounds(CRS, "EPSG:4326", *quarter, densify_pts=21)
-        scene = eeo.load_landsat(product, ["red"], bbox=bounds)
+        scene = eeo.load_landsat(product, ["red"], bbox=bounds, reflectance=False)
         height, width = scene.to_array().shape[-2:]
         assert height < SIZE and width < SIZE
         assert np.all(scene.to_array()[0] == OLI_BANDS["SR_B4"])
@@ -201,7 +221,7 @@ class TestCropping:
     def test_bands_stay_aligned_under_a_bbox(self, product):
         quarter = (ULX, ULY - SIZE / 2 * RES, ULX + SIZE / 2 * RES, ULY)
         bounds = transform_bounds(CRS, "EPSG:4326", *quarter, densify_pts=21)
-        scene = eeo.load_landsat(product, ["red", "nir08"], bbox=bounds)
+        scene = eeo.load_landsat(product, ["red", "nir08"], bbox=bounds, reflectance=False)
         array = scene.to_array()
         assert array.shape[0] == 2 and array.shape[1] < SIZE
         assert array[1].max() == OLI_BANDS["SR_B5"]
@@ -274,7 +294,7 @@ class TestFindingTheProduct:
         # The band table follows the metadata's product id, so a folder named
         # after another mission must not change which band "red" resolves to.
         renamed = product.rename(tmp_path / L7_ID)
-        loaded = eeo.load_landsat(renamed, ["red"])
+        loaded = eeo.load_landsat(renamed, ["red"], reflectance=False)
         assert loaded.attrs["product"] == L9_ID
         assert loaded.attrs["mission"] == "Landsat 9"
         assert loaded.to_array()[0].max() == OLI_BANDS["SR_B4"]
@@ -298,7 +318,7 @@ class TestPartialOverlap:
             ULY,
             densify_pts=21,
         )
-        scene = eeo.load_landsat(product, ["red"], bbox=straddling)
+        scene = eeo.load_landsat(product, ["red"], bbox=straddling, reflectance=False)
         height, width = scene.to_array().shape[-2:]
         assert 0 < height < SIZE and 0 < width < SIZE
         assert scene.get_transform()[2] == ULX

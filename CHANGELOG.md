@@ -9,6 +9,15 @@ are called out under a **Breaking** heading.
 
 ## [Unreleased]
 
+### Breaking
+
+- `load_sentinel2()` and `load_landsat()` now convert reflectance and thermal
+  bands to physical units by default (`reflectance=True`), returning `float32`
+  surface reflectance (and Kelvin for Landsat `ST_B10` / `ST_B6`) with `NaN`
+  nodata instead of stored `uint16` digital numbers. Quality/ancillary-only
+  requests keep their stored integer dtype. Pass `reflectance=False` to
+  retrieve raw digital numbers.
+
 ### Added
 
 - `to_reflectance()` chainable operation (`eeo.preprocessing.radiometry`)

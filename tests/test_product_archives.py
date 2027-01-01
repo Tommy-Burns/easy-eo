@@ -172,7 +172,7 @@ class TestSentinel2FromAZip:
     """A Copernicus zip loads without being unpacked."""
 
     def test_bands_load(self, safe_zip):
-        scene = eeo.load_sentinel2(safe_zip, ["red", "nir"])
+        scene = eeo.load_sentinel2(safe_zip, ["red", "nir"], reflectance=False)
         assert scene.band_names == ["red", "nir"]
         assert scene.to_array()[0][0, 0] == FILL["B04"]
         assert scene.to_array()[1][0, 0] == FILL["B08"]
@@ -200,7 +200,7 @@ class TestLandsatFromAnArchive:
     """A USGS tar loads without being unpacked, and so does a zip of one."""
 
     def test_bands_load_from_a_tar(self, scene_tar):
-        loaded = eeo.load_landsat(scene_tar, ["red", "nir08"])
+        loaded = eeo.load_landsat(scene_tar, ["red", "nir08"], reflectance=False)
         assert loaded.band_names == ["red", "nir08"]
         assert loaded.to_array()[0].max() == OLI_BANDS["SR_B4"]
         assert loaded.to_array()[1].max() == OLI_BANDS["SR_B5"]
@@ -213,7 +213,7 @@ class TestLandsatFromAnArchive:
         assert loose.attrs["product"] == packed.attrs["product"]
 
     def test_nodata_still_comes_from_a_data_band(self, scene_tar):
-        loaded = eeo.load_landsat(scene_tar, ["qa_pixel", "red"])
+        loaded = eeo.load_landsat(scene_tar, ["qa_pixel", "red"], reflectance=False)
         assert loaded.get_metadata()["nodata"] == 0
 
     def test_a_zipped_landsat_product_also_loads(self, tmp_path, scene):

@@ -121,7 +121,16 @@ def _sentinel2_transform(info: BandInfo, attrs: Mapping[str, Any]) -> _BandTrans
         raise ValidationError("attrs['quantification_value'] must be non-zero; got 0")
 
     offsets = attrs.get("band_offsets") or {}
-    raw_offset = offsets.get(info.band_id, 0.0) if isinstance(offsets, Mapping) else 0.0
+    if isinstance(offsets, Mapping) and offsets:
+        if info.band_id not in offsets:
+            raise ValidationError(
+                f"cannot convert Sentinel-2 band {info.common_name!r} ({info.band_id}) to "
+                f"reflectance: attrs['band_offsets'] is present but missing an entry for "
+                f"{info.band_id!r}"
+            )
+        raw_offset = offsets[info.band_id]
+    else:
+        raw_offset = 0.0
     try:
         offset = float(raw_offset)
     except (TypeError, ValueError) as err:
@@ -295,8 +304,11 @@ def to_reflectance(ds: EEORasterDataset) -> EEORasterDataset:
     source = ds.to_rasterio()
     src_nodata = get_nodata(source)
     any_scaled = any(step.is_scaled for step in plan)
+    if not any_scaled:
+        # Quality/ancillary-only dataset: keep original dtype, values, and nodata.
+        return source
     out_nodata: float | int | None = (
-        float("nan") if (any_scaled and src_nodata is not None) else src_nodata
+        float("nan") if src_nodata is not None else None
     )
 
     shape = source.get_shape()

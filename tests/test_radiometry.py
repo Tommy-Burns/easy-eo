@@ -362,6 +362,16 @@ class TestValidationAndStreaming:
         with pytest.raises(ValidationError, match="quantification_value"):
             ds.to_reflectance()
 
+    def test_sentinel2_partial_band_offsets_raises(self):
+        ds = _s2_dataset(
+            np.full((2, 2, 2), 2000, dtype=np.uint16),
+            band_names=["red", "nir"],
+            band_ids=["B04", "B08"],
+            offsets={"B04": S2_BOA_OFFSET},
+        )
+        with pytest.raises(ValidationError, match="B08"):
+            ds.to_reflectance()
+
     def test_landsat_missing_band_coefficients_raises(self):
         ds = _landsat_dataset(
             np.full((2, 2), 10000, dtype=np.uint16),
@@ -413,7 +423,7 @@ class TestValidationAndStreaming:
         from product_fixtures import build_safe
 
         safe = build_safe(tmp_path)
-        raw = eeo.load_sentinel2(safe, ["red", "nir"])
+        raw = eeo.load_sentinel2(safe, ["red", "nir"], reflectance=False)
         refl = raw.to_reflectance()
         assert refl.to_array().dtype == np.float32
         assert refl.attrs["radiometry"] == "reflectance"
