@@ -394,16 +394,48 @@ def _on_one_grid(
     return aligned
 
 
-def _baseline_side(ds: EEORasterDataset, timestamp: dt.datetime) -> str | None:
-    """Say which side of Sentinel-2 baseline 04.00 a timestep sits on.
+def _has_scaling_metadata(ds: EEORasterDataset) -> bool:
+    """Return True when ``ds`` carries radiometric scaling coefficients in ``attrs``."""
+    attrs = ds.attrs
+    if attrs.get("stac_scaling"):
+        return True
+    if attrs.get("quantification_value") is not None:
+        return True
+    return bool(attrs.get("reflectance_scaling") or attrs.get("temperature_scaling"))
 
-    The product's own recorded baseline decides it where there is one, because
-    that is a fact rather than an inference: the reprocessed archive carries
-    baseline 04.00 or later on acquisitions from well before the switch, so the
-    date alone would put those on the wrong side. Only when nothing is recorded
-    does the acquisition date stand in. Returns None for anything that is not a
-    Sentinel-2 scene, or whose mission is not recorded.
+
+def _ensure_reflectance(
+    datasets: Sequence[EEORasterDataset], *, reflectance: bool
+) -> list[EEORasterDataset]:
+    """Convert raw-DN timesteps carrying scaling coefficients to physical units.
+
+    Already-converted datasets and plain GeoTIFFs without scaling metadata are
+    returned untouched, keeping construction metadata-only for them.
     """
+    if not reflectance:
+        return list(datasets)
+    converted: list[EEORasterDataset] = []
+    for ds in datasets:
+        if ds.attrs.get("radiometry") is None and _has_scaling_metadata(ds):
+            converted.append(ds.to_reflectance())
+        else:
+            converted.append(ds)
+    return converted
+
+
+def _baseline_side(ds: EEORasterDataset, timestamp: dt.datetime) -> str | None:
+    """Say which side of Sentinel-2 baseline 04.00 an unconverted timestep sits on.
+
+    Already-converted reflectance scenes are harmonized and return None. For raw
+    DN scenes, the product's own recorded baseline decides it where there is one
+    (the reprocessed archive carries baseline 04.00 or later on acquisitions from
+    well before the switch); only when nothing is recorded does the acquisition
+    date stand in. Returns None for anything that is not a Sentinel-2 scene, or
+    whose mission is not recorded.
+    """
+    if ds.attrs.get("radiometry") in ("reflectance", "reflectance+temperature"):
+        return None
+
     mission = ds.attrs.get("mission")
     if not (isinstance(mission, str) and mission.strip().casefold().startswith("sentinel-2")):
         return None
@@ -423,7 +455,7 @@ def _baseline_side(ds: EEORasterDataset, timestamp: dt.datetime) -> str | None:
 def _warn_on_mixed_baseline(
     datasets: Sequence[EEORasterDataset], timestamps: Sequence[dt.datetime]
 ) -> None:
-    """Warn when a Sentinel-2 series straddles the baseline 04.00 change."""
+    """Warn when an unconverted Sentinel-2 series straddles baseline 04.00."""
     sides = [_baseline_side(ds, stamp) for ds, stamp in zip(datasets, timestamps, strict=True)]
     before = sides.count("pre")
     after = sides.count("post")
@@ -434,11 +466,11 @@ def _warn_on_mixed_baseline(
         f"{_BASELINE_04_00.date()}: {before} timestep(s) sit before it and {after} "
         f"after. From baseline 04.00 a Level-2A product shifts its stored values by "
         f"BOA_ADD_OFFSET, -1000 DN for every band, so the same ground reads about "
-        f"1000 DN higher after the change than before it. Easy-EO reads stored values "
-        f"and does not decode reflectance, so a composite over this series is biased "
-        f"by however many scenes fall on each side, and an index trajectory shows a "
-        f"step at the boundary that is not in the ground. Keep the series on one side "
-        f"of that date, or use scenes reprocessed to a single baseline.",
+        f"1000 DN higher after the change than before it. These timesteps are raw "
+        f"digital numbers (or lack scaling metadata), so a composite over this series "
+        f"is biased by however many scenes fall on each side, and an index trajectory "
+        f"shows a step at the boundary that is not in the ground. Load with "
+        f"reflectance=True (the default) or call .to_reflectance() on each timestep.",
         UserWarning,
         stacklevel=4,
     )
@@ -580,6 +612,12 @@ class EEOTimeSeries(Sequence[EEORasterDataset]):
         ``mosaic`` and ``stack``, where the first input sets the grid; a
         chronological series cannot be reordered to put a different scene
         first, which is what this is for.
+    reflectance : bool, default True
+        If True, convert any raw-DN timestep that carries scaling metadata in
+        ``attrs`` to ``float32`` surface reflectance (or Kelvin for thermal
+        bands). Already-converted timesteps and plain GeoTIFFs without scaling
+        metadata are left untouched. If False, leave raw digital numbers as-is
+        and warn when a Sentinel-2 series spans processing baseline 04.00.
 
     Raises
     ------
@@ -643,6 +681,7 @@ class EEOTimeSeries(Sequence[EEORasterDataset]):
         auto_reproject: bool = False,
         method: str = "nearest",
         reference: int = 0,
+        reflectance: bool = True,
     ) -> None:
         items = list(datasets)
         if not items:
@@ -671,12 +710,15 @@ class EEOTimeSeries(Sequence[EEORasterDataset]):
         reference %= len(ordered)
         self._reference = reference
         _check_bands(ordered, reference)
-        self._datasets: list[EEORasterDataset] = _on_one_grid(
-            ordered,
-            reference,
-            auto_align=auto_align,
-            auto_reproject=auto_reproject,
-            method=method,
+        self._datasets: list[EEORasterDataset] = _ensure_reflectance(
+            _on_one_grid(
+                ordered,
+                reference,
+                auto_align=auto_align,
+                auto_reproject=auto_reproject,
+                method=method,
+            ),
+            reflectance=reflectance,
         )
         _warn_on_mixed_baseline(self._datasets, self._timestamps)
         _warn_on_duplicate_acquisitions(self._timestamps)
@@ -877,6 +919,7 @@ class EEOTimeSeries(Sequence[EEORasterDataset]):
                 auto_reproject=auto_reproject,
                 method=method,
                 reference=reference,
+                reflectance=reflectance,
             )
         except BaseException:
             for scene in scenes:

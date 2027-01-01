@@ -721,8 +721,7 @@ class TestSTACRadiometry:
             properties={"platform": "Sentinel-2A", "processing:version": "04.00"},
             item_id="POST",
         )
-        with pytest.warns(UserWarning, match="baseline 04.00"):
-            ts = eeo.EEOTimeSeries.from_stac([eeo.io.STACItem(pre), eeo.io.STACItem(post)], ["B04"])
+        ts = eeo.EEOTimeSeries.from_stac([eeo.io.STACItem(pre), eeo.io.STACItem(post)], ["B04"])
         assert np.allclose(ts[0].to_array()[0], 0.20)
         assert np.allclose(ts[1].to_array()[0], 0.20)
         assert ts[0].attrs["radiometry"] == "reflectance"

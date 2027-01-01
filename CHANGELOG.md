@@ -34,6 +34,10 @@ are called out under a **Breaking** heading.
   `reflectance: bool = True`, record `band_ids` in `attrs`, and apply
   radiometric conversion automatically when the catalog provides per-asset
   `raster:bands` (`scale`/`offset`) or a Sentinel-2 processing baseline.
+- `EEOTimeSeries` now accepts `reflectance: bool = True`, converts raw-DN
+  timesteps that carry scaling metadata to `float32` physical units, and only
+  emits the Sentinel-2 baseline 04.00 warning for unconverted raw-DN series
+  (or scenes lacking scaling metadata).
 
 ## [0.6.0] - 2026-09-28
 
