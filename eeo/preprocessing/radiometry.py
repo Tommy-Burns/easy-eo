@@ -50,6 +50,7 @@ class _BandTransform:
     kind: str
     scale: float | None = None
     offset: float = 0.0
+    unit: str | None = None
 
     @property
     def is_scaled(self) -> bool:
@@ -129,7 +130,33 @@ def _sentinel2_transform(info: BandInfo, attrs: Mapping[str, Any]) -> _BandTrans
         ) from err
 
     # (DN + BOA_ADD_OFFSET) / BOA_QUANTIFICATION_VALUE == DN * (1/Q) + (offset/Q)
-    return _BandTransform(kind=info.kind, scale=1.0 / q_value, offset=offset / q_value)
+    return _BandTransform(
+        kind=info.kind, scale=1.0 / q_value, offset=offset / q_value, unit="reflectance"
+    )
+
+
+def _landsat_pair(
+    attrs: Mapping[str, Any], attr_name: str, info: BandInfo, target: str
+) -> tuple[float, float]:
+    """Read a validated ``(mult, add)`` pair for one Landsat band."""
+    scaling = attrs.get(attr_name)
+    if not isinstance(scaling, Mapping) or info.band_id not in scaling:
+        raise ValidationError(
+            f"cannot convert Landsat band {info.common_name!r} ({info.band_id}) to {target}: "
+            f"attrs[{attr_name!r}] is missing coefficients for {info.band_id!r}. "
+            "Load the scene with load_landsat() so radiometric metadata is preserved."
+        )
+    pair = scaling[info.band_id]
+    if not (isinstance(pair, (list, tuple)) and len(pair) == 2):
+        raise ValidationError(
+            f"attrs[{attr_name!r}][{info.band_id!r}] must be a (mult, add) pair; got {pair!r}"
+        )
+    try:
+        return float(pair[0]), float(pair[1])
+    except (TypeError, ValueError) as err:
+        raise ValidationError(
+            f"scaling coefficients for band {info.band_id!r} must be numbers; got {pair!r}"
+        ) from err
 
 
 def _landsat_transform(info: BandInfo, attrs: Mapping[str, Any]) -> _BandTransform:
@@ -137,29 +164,11 @@ def _landsat_transform(info: BandInfo, attrs: Mapping[str, Any]) -> _BandTransfo
     if info.kind in ("quality", "ancillary"):
         return _BandTransform(kind=info.kind)
     if info.kind == "temperature":
-        # Handled in thermal conversion; pass through unchanged here.
-        return _BandTransform(kind=info.kind)
+        mult, add = _landsat_pair(attrs, "temperature_scaling", info, "kelvin")
+        return _BandTransform(kind=info.kind, scale=mult, offset=add, unit="K")
 
-    scaling = attrs.get("reflectance_scaling")
-    if not isinstance(scaling, Mapping) or info.band_id not in scaling:
-        raise ValidationError(
-            f"cannot convert Landsat band {info.common_name!r} ({info.band_id}) to reflectance: "
-            f"attrs['reflectance_scaling'] is missing coefficients for {info.band_id!r}. "
-            "Load the scene with load_landsat() so radiometric metadata is preserved."
-        )
-    pair = scaling[info.band_id]
-    if not (isinstance(pair, (list, tuple)) and len(pair) == 2):
-        raise ValidationError(
-            f"attrs['reflectance_scaling'][{info.band_id!r}] must be a (mult, add) pair; "
-            f"got {pair!r}"
-        )
-    try:
-        mult, add = float(pair[0]), float(pair[1])
-    except (TypeError, ValueError) as err:
-        raise ValidationError(
-            f"scaling coefficients for band {info.band_id!r} must be numbers; got {pair!r}"
-        ) from err
-    return _BandTransform(kind=info.kind, scale=mult, offset=add)
+    mult, add = _landsat_pair(attrs, "reflectance_scaling", info, "reflectance")
+    return _BandTransform(kind=info.kind, scale=mult, offset=add, unit="reflectance")
 
 
 def _resolve_plan(ds: EEORasterDataset) -> list[_BandTransform]:
@@ -226,8 +235,11 @@ def to_reflectance(ds: EEORasterDataset) -> EEORasterDataset:
       (pre-04.00 products carry no offset, so ``offset = 0``). Valid negative
       values from post-04.00 products (e.g. dark water where ``0 < DN < 1000``)
       are preserved as-is rather than clamped to zero.
-    - **Landsat Collection 2 Level-2:** ``DN * mult + add`` from
+    - **Landsat Collection 2 Level-2 reflectance:** ``DN * mult + add`` from
       ``attrs["reflectance_scaling"]``.
+    - **Landsat Collection 2 Level-2 surface temperature** (``ST_B10`` on
+      Landsat 8–9 and ``ST_B6`` on Landsat 4–7): ``DN * mult + add`` in Kelvin
+      from ``attrs["temperature_scaling"]``.
 
     Quality and ancillary bands (``SCL``, ``QA_PIXEL``, ``QA_RADSAT``,
     ``SR_QA_AEROSOL``, ``SR_CLOUD_QA``, ``AOT``, ``WVP``, ``TCI``,
@@ -246,11 +258,13 @@ def to_reflectance(ds: EEORasterDataset) -> EEORasterDataset:
     EEORasterDataset
         New rasterio-backed ``float32`` dataset with reflectance bands in
         physical reflectance units (typically near ``[0, 1]``, possibly slightly
-        negative for dark surfaces on Sentinel-2 baseline 04.00+). Nodata
-        pixels in reflectance bands are masked **before** arithmetic and written
-        as ``NaN`` (``nodata=nan`` when the input declared nodata, otherwise
-        ``None``). ``attrs["radiometry"]`` is set to ``"reflectance"`` to
-        prevent accidental double conversion.
+        negative for dark surfaces on Sentinel-2 baseline 04.00+) and Landsat
+        thermal bands in Kelvin. Nodata pixels in scaled bands are masked
+        **before** arithmetic and written as ``NaN`` (``nodata=nan`` when the
+        input declared nodata, otherwise ``None``). Per-band units are recorded
+        in ``attrs["units"]``, and ``attrs["radiometry"]`` is set to
+        ``"reflectance"``, ``"temperature"``, or ``"reflectance+temperature"``
+        to prevent accidental double conversion.
 
     Raises
     ------
@@ -313,5 +327,18 @@ def to_reflectance(ds: EEORasterDataset) -> EEORasterDataset:
     result.band_names = ds.band_names
     result.attrs = dict(ds.attrs)
     if any_scaled:
-        result.attrs["radiometry"] = "reflectance"
+        has_refl = any(step.kind == "reflectance" for step in plan)
+        has_temp = any(step.kind == "temperature" for step in plan)
+        if has_refl and has_temp:
+            result.attrs["radiometry"] = "reflectance+temperature"
+        elif has_temp:
+            result.attrs["radiometry"] = "temperature"
+        else:
+            result.attrs["radiometry"] = "reflectance"
+        units: dict[str, str] = {}
+        for idx, step in enumerate(plan):
+            if step.unit is not None:
+                label = ds.band_names[idx] or f"band_{idx + 1}"
+                units[label] = step.unit
+        result.attrs["units"] = units
     return result

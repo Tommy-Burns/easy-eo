@@ -21,6 +21,8 @@ S2_QUANTIFICATION = 10000.0
 S2_BOA_OFFSET = -1000.0
 LANDSAT_SR_MULT = 2.75e-5
 LANDSAT_SR_ADD = -0.2
+LANDSAT_ST_MULT = 0.00341802
+LANDSAT_ST_ADD = 149.0
 
 TRANSFORM = Affine(10.0, 0.0, 500000.0, 0.0, -10.0, 5000000.0)
 TIMESTAMP = dt.datetime(2024, 9, 29, 10, 7, 19, tzinfo=dt.timezone.utc)
@@ -253,6 +255,91 @@ class TestLandsatReflectance:
         assert data[0, 0, 1] == pytest.approx(12000 * LANDSAT_SR_MULT + LANDSAT_SR_ADD)
         np.testing.assert_array_equal(data[1], [[0.0, 2.0]])
         np.testing.assert_array_equal(data[2], [[0.0, 50.0]])
+
+    def test_landsat9_thermal_band_converts_to_kelvin(self):
+        st_b10 = np.array([[0, 44178, 50000]], dtype=np.uint16)
+        ds = _landsat_dataset(
+            st_b10,
+            mission=9,
+            band_names=["lwir11"],
+            band_ids=["ST_B10"],
+            temperature_scaling={"ST_B10": (LANDSAT_ST_MULT, LANDSAT_ST_ADD)},
+        )
+
+        out = ds.to_reflectance()
+        data = out.to_array()[0]
+        assert data.dtype == np.float32
+        assert np.isnan(data[0, 0])
+        np.testing.assert_allclose(
+            data[0, 1:],
+            st_b10[0, 1:] * LANDSAT_ST_MULT + LANDSAT_ST_ADD,
+            rtol=1e-6,
+            atol=1e-4,
+        )
+        assert out.attrs["radiometry"] == "temperature"
+        assert out.attrs["units"] == {"lwir11": "K"}
+
+    def test_landsat7_thermal_band_st_b6_converts_to_kelvin(self):
+        st_b6 = np.array([[0, 40000]], dtype=np.uint16)
+        ds = _landsat_dataset(
+            st_b6,
+            mission=7,
+            band_names=["lwir"],
+            band_ids=["ST_B6"],
+            temperature_scaling={"ST_B6": (LANDSAT_ST_MULT, LANDSAT_ST_ADD)},
+        )
+
+        out = ds.to_reflectance()
+        data = out.to_array()[0]
+        assert np.isnan(data[0, 0])
+        assert data[0, 1] == pytest.approx(40000 * LANDSAT_ST_MULT + LANDSAT_ST_ADD, abs=1e-4)
+        assert out.attrs["radiometry"] == "temperature"
+        assert out.attrs["units"] == {"lwir": "K"}
+
+    def test_landsat_mixed_reflectance_thermal_and_quality(self):
+        red = np.array([[0, 15000]], dtype=np.uint16)
+        st = np.array([[0, 44178]], dtype=np.uint16)
+        qa = np.array([[1, 21824]], dtype=np.uint16)
+        ds = _landsat_dataset(
+            np.stack([red, st, qa]),
+            mission=9,
+            band_names=["red", "lwir11", "qa_pixel"],
+            band_ids=["SR_B4", "ST_B10", "QA_PIXEL"],
+            reflectance_scaling={"SR_B4": (LANDSAT_SR_MULT, LANDSAT_SR_ADD)},
+            temperature_scaling={"ST_B10": (LANDSAT_ST_MULT, LANDSAT_ST_ADD)},
+        )
+
+        out = ds.to_reflectance()
+        data = out.to_array()
+        assert out.attrs["radiometry"] == "reflectance+temperature"
+        assert out.attrs["units"] == {"red": "reflectance", "lwir11": "K"}
+        assert np.isnan(data[0, 0, 0]) and np.isnan(data[1, 0, 0])
+        assert data[0, 0, 1] == pytest.approx(15000 * LANDSAT_SR_MULT + LANDSAT_SR_ADD)
+        assert data[1, 0, 1] == pytest.approx(44178 * LANDSAT_ST_MULT + LANDSAT_ST_ADD, abs=1e-4)
+        np.testing.assert_array_equal(data[2], [[1.0, 21824.0]])
+
+    def test_missing_temperature_scaling_raises(self):
+        ds = _landsat_dataset(
+            np.array([[44178]], dtype=np.uint16),
+            mission=9,
+            band_names=["lwir11"],
+            band_ids=["ST_B10"],
+            temperature_scaling={},
+        )
+        with pytest.raises(ValidationError, match="ST_B10"):
+            ds.to_reflectance()
+
+    def test_double_application_refused_for_temperature(self):
+        ds = _landsat_dataset(
+            np.array([[44178]], dtype=np.uint16),
+            mission=9,
+            band_names=["lwir11"],
+            band_ids=["ST_B10"],
+            temperature_scaling={"ST_B10": (LANDSAT_ST_MULT, LANDSAT_ST_ADD)},
+        )
+        kelvin = ds.to_reflectance()
+        with pytest.raises(ValidationError, match="already converted"):
+            kelvin.to_reflectance()
 
 
 class TestValidationAndStreaming:
