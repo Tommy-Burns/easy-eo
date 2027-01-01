@@ -9,6 +9,16 @@ are called out under a **Breaking** heading.
 
 ## [Unreleased]
 
+### Added
+
+- `to_reflectance()` chainable operation (`eeo.preprocessing.radiometry`)
+  converting Sentinel-2 Level-2A and Landsat Collection 2 Level-2 stored
+  digital numbers to `float32` surface reflectance block-wise using the
+  coefficients in `attrs`. Nodata pixels in reflectance bands are masked to
+  `NaN` before arithmetic, valid negative post-04.00 Sentinel-2 reflectance
+  values are preserved, quality and ancillary bands pass through unchanged,
+  missing coefficients and repeated conversions raise `ValidationError`.
+
 ## [0.6.0] - 2026-09-28
 
 ### Added

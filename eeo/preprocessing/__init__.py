@@ -24,6 +24,7 @@ from .quality import (
     resolve_scl_classes,
     scl_mask,
 )
+from .radiometry import to_reflectance
 from .reproject import reproject_raster
 from .resample import resample
 
@@ -35,6 +36,7 @@ __all__ = [
     "standardize",
     "normalize_percentile",
     "normalize_min_max",
+    "to_reflectance",
     "reproject_raster",
     "resample",
     "SCLClass",
