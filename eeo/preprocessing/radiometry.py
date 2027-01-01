@@ -372,9 +372,7 @@ def to_reflectance(ds: EEORasterDataset) -> EEORasterDataset:
     if not any_scaled:
         # Quality/ancillary-only dataset: keep original dtype, values, and nodata.
         return source
-    out_nodata: float | int | None = (
-        float("nan") if src_nodata is not None else None
-    )
+    out_nodata: float | int | None = float("nan") if src_nodata is not None else None
 
     shape = source.get_shape()
     windows = block_windows(shape, resolve_block_shape(shape))

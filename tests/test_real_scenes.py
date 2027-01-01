@@ -263,9 +263,7 @@ class TestMaskCloudsOnRealScenes:
         assert fill.any() and not fill.all()
 
     def test_landsat_masking_removes_more_than_the_scene_already_lacked(self, landsat_scene):
-        ds = eeo.load_landsat(
-            str(landsat_scene), bands=["red", "qa_pixel"], reflectance=False
-        )
+        ds = eeo.load_landsat(str(landsat_scene), bands=["red", "qa_pixel"], reflectance=False)
         before = ds.read()[0]
         after = ds.mask_clouds().read()[0]
         assert int((after == 0).sum()) > int((before == 0).sum()), "nothing was masked"
@@ -325,9 +323,7 @@ class TestClearFractionOnRealScenes:
     """The number 20.2's composite will select scenes on."""
 
     def test_landsat_clear_fraction_falls_after_masking(self, landsat_scene):
-        ds = eeo.load_landsat(
-            str(landsat_scene), bands=["red", "qa_pixel"], reflectance=False
-        )
+        ds = eeo.load_landsat(str(landsat_scene), bands=["red", "qa_pixel"], reflectance=False)
         before = ds.clear_fraction()
         after = ds.mask_clouds().clear_fraction()
         assert 0.0 < after < before < 1.0, "a real scene has both fill and cloud"
@@ -335,9 +331,7 @@ class TestClearFractionOnRealScenes:
     def test_landsat_clear_fraction_matches_the_mask_it_was_told_about(self, landsat_scene):
         # The fraction must be the complement of what mask_clouds actually
         # wrote, not an independently drifting number.
-        ds = eeo.load_landsat(
-            str(landsat_scene), bands=["red", "qa_pixel"], reflectance=False
-        )
+        ds = eeo.load_landsat(str(landsat_scene), bands=["red", "qa_pixel"], reflectance=False)
         masked = ds.mask_clouds()
         nodata_pixels = (masked.read() == 0).any(axis=0)
         assert masked.clear_fraction() == pytest.approx(1.0 - nodata_pixels.mean())

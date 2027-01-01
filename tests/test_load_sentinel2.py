@@ -308,7 +308,9 @@ class TestNodata:
     def test_the_value_does_not_depend_on_band_order(self, safe, bands):
         # The first source read supplies nodata, so a value that came from an
         # image tag would vary with which band led.
-        assert eeo.load_sentinel2(safe, bands=bands, reflectance=False).get_metadata()["nodata"] == 0
+        assert (
+            eeo.load_sentinel2(safe, bands=bands, reflectance=False).get_metadata()["nodata"] == 0
+        )
 
     def test_a_product_declaring_nothing_still_loads(self, tmp_path):
         # No nodata anywhere is a legitimate product, not an error, and must
