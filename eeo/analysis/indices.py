@@ -541,9 +541,11 @@ def evi(
     canopy background 1). EVI reduces the atmospheric and soil-background
     effects that saturate NDVI over dense canopies.
 
-    EVI assumes surface reflectance scaled to roughly ``[0, 1]``; if your bands
-    are integer DN or reflectance scaled by 10000, divide by the scale factor
-    first (e.g. ``scene.divide(10000).evi(...)``).
+    EVI assumes surface reflectance (typically near ``[0, 1]``). The Sentinel-2,
+    Landsat, and STAC loaders convert to reflectance by default; if you loaded
+    raw digital numbers with ``reflectance=False``, call
+    :meth:`~eeo.core.core.EEORasterDataset.to_reflectance` first (e.g.
+    ``scene.to_reflectance().evi(...)``).
 
     Each band is either a separate ``EEORasterDataset``, a 1-based ``int`` band
     index into ``ds``, or the name of one of ``ds``'s bands. The NIR band defaults

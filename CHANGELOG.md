@@ -39,6 +39,12 @@ are called out under a **Breaking** heading.
   emits the Sentinel-2 baseline 04.00 warning for unconverted raw-DN series
   (or scenes lacking scaling metadata).
 
+### Changed
+
+- Updated the `evi()` docstring and spectral indices user guide to state that
+  indices expect surface reflectance and point to `to_reflectance()` instead of
+  dividing by `10000`.
+
 ## [0.6.0] - 2026-09-28
 
 ### Added
