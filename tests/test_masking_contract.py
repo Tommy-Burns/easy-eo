@@ -106,25 +106,29 @@ class TestEveryLoadRouteMasksAlike:
     def test_a_bare_array_masks_like_the_downloaded_product(self, local_scene, pixels):
         red, scl = pixels
         array = eeo.load_array(
-            np.stack([red, scl]), transform=TRANSFORM, crs=UTM, nodata=0
+            np.stack([red, scl]), transform=TRANSFORM, crs=UTM, nodata=float("nan")
         ).to_rasterio()
         array.band_names = ["red", "scl"]
-        assert np.array_equal(array.mask_clouds().read(), local_scene.mask_clouds().read())
+        assert np.array_equal(
+            array.mask_clouds().read(), local_scene.mask_clouds().read(), equal_nan=True
+        )
 
     def test_a_stac_load_masks_like_the_downloaded_product(self, tmp_path, local_scene, pixels):
         red, scl = pixels
         item = eeo.io.STACItem(
             _Item(
                 {
-                    "red": _write_tif(tmp_path / "red.tif", red),
-                    "scl": _write_tif(tmp_path / "scl.tif", scl),
+                    "red": _write_tif(tmp_path / "red.tif", red, nodata=float("nan")),
+                    "scl": _write_tif(tmp_path / "scl.tif", scl, nodata=float("nan")),
                 },
                 properties={"platform": "sentinel-2a"},
             )
         )
         stac = item.load(["red", "scl"])
         assert stac.band_names == ["red", "scl"]
-        assert np.array_equal(stac.mask_clouds().read(), local_scene.mask_clouds().read())
+        assert np.array_equal(
+            stac.mask_clouds().read(), local_scene.mask_clouds().read(), equal_nan=True
+        )
 
     def test_every_route_reports_the_same_clear_fraction(self, tmp_path, local_scene, pixels):
         red, scl = pixels

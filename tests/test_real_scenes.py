@@ -242,7 +242,9 @@ class TestMaskCloudsOnRealScenes:
     """The whole point of WP-26, end to end on agency data."""
 
     def test_landsat_masks_and_records_its_nodata(self, landsat_scene):
-        ds = eeo.load_landsat(str(landsat_scene), bands=["red", "nir08", "qa_pixel"])
+        ds = eeo.load_landsat(
+            str(landsat_scene), bands=["red", "nir08", "qa_pixel"], reflectance=False
+        )
         declared = ds.get_metadata()["nodata"]
         assert declared is not None, "Landsat C2 declares 0 as fill"
         out = ds.mask_clouds()
@@ -252,14 +254,16 @@ class TestMaskCloudsOnRealScenes:
         assert out.get_transform() == ds.get_transform()
 
     def test_landsat_masking_reaches_every_band(self, landsat_scene):
-        ds = eeo.load_landsat(str(landsat_scene), bands=["red", "nir08", "qa_pixel"])
+        ds = eeo.load_landsat(
+            str(landsat_scene), bands=["red", "nir08", "qa_pixel"], reflectance=False
+        )
         out = ds.mask_clouds().read()
         fill = out[0] == 0
         assert ((out[1] == 0) == fill).all()
         assert fill.any() and not fill.all()
 
     def test_landsat_masking_removes_more_than_the_scene_already_lacked(self, landsat_scene):
-        ds = eeo.load_landsat(str(landsat_scene), bands=["red", "qa_pixel"])
+        ds = eeo.load_landsat(str(landsat_scene), bands=["red", "qa_pixel"], reflectance=False)
         before = ds.read()[0]
         after = ds.mask_clouds().read()[0]
         assert int((after == 0).sum()) > int((before == 0).sum()), "nothing was masked"
@@ -267,7 +271,9 @@ class TestMaskCloudsOnRealScenes:
     def test_an_index_over_a_masked_scene_excludes_the_masked_pixels(self, landsat_scene):
         # WP-26's "Done when": ndvi over the masked result excludes the
         # flagged pixels. Asserted on a real cloudy scene.
-        ds = eeo.load_landsat(str(landsat_scene), bands=["red", "nir08", "qa_pixel"])
+        ds = eeo.load_landsat(
+            str(landsat_scene), bands=["red", "nir08", "qa_pixel"], reflectance=False
+        )
         masked = ds.mask_clouds()
         nodata_pixels = masked.read()[0] == 0
         ndvi = masked.ndvi("red", nir="nir08").read()[0]
@@ -278,11 +284,11 @@ class TestMaskCloudsOnRealScenes:
         # The JP2s declare no nodata; the manifest does. A real product is the
         # only place that distinction shows up — the fixture cannot prove that
         # ESA really states it this way.
-        ds = eeo.load_sentinel2(str(sentinel2_scene), bands=["red", "scl"])
+        ds = eeo.load_sentinel2(str(sentinel2_scene), bands=["red", "scl"], reflectance=False)
         assert ds.get_metadata()["nodata"] == 0
 
     def test_sentinel2_masks_without_being_told_the_fill_value(self, sentinel2_scene):
-        ds = eeo.load_sentinel2(str(sentinel2_scene), bands=["red", "scl"])
+        ds = eeo.load_sentinel2(str(sentinel2_scene), bands=["red", "scl"], reflectance=False)
         out = ds.mask_clouds()
         assert out.get_metadata()["nodata"] == 0
         assert out.band_names == ds.band_names
@@ -290,12 +296,12 @@ class TestMaskCloudsOnRealScenes:
     def test_both_missions_agree_on_the_fill_value(self, sentinel2_scene, landsat_scene):
         # The contract WP-25 states: a workflow does not care which route or
         # which mission the data came from.
-        s2 = eeo.load_sentinel2(str(sentinel2_scene), bands=["red"])
-        ls = eeo.load_landsat(str(landsat_scene), bands=["red"])
+        s2 = eeo.load_sentinel2(str(sentinel2_scene), bands=["red"], reflectance=False)
+        ls = eeo.load_landsat(str(landsat_scene), bands=["red"], reflectance=False)
         assert s2.get_metadata()["nodata"] == ls.get_metadata()["nodata"] == 0
 
     def test_sentinel2_masks_exactly_the_flagged_classes(self, sentinel2_scene):
-        ds = eeo.load_sentinel2(str(sentinel2_scene), bands=["red", "scl"])
+        ds = eeo.load_sentinel2(str(sentinel2_scene), bands=["red", "scl"], reflectance=False)
         scl = ds.read()[1]
         expected = scl_mask(scl)
         after = ds.mask_clouds(nodata=0).read()[0]
@@ -307,7 +313,7 @@ class TestMaskCloudsOnRealScenes:
         # SCL is a 20 m band; asking for it beside 10 m bands resamples it.
         # An interpolating method would invent class numbers, which is the
         # one thing that silently destroys a mask.
-        ds = eeo.load_sentinel2(str(sentinel2_scene), bands=["red", "scl"])
+        ds = eeo.load_sentinel2(str(sentinel2_scene), bands=["red", "scl"], reflectance=False)
         upsampled = ds.read()[1]
         assert ds.attrs["resolution"] == 10, "expected the 10 m grid"
         assert set(np.unique(upsampled).tolist()) <= {m.value for m in SCLClass}
@@ -317,7 +323,7 @@ class TestClearFractionOnRealScenes:
     """The number 20.2's composite will select scenes on."""
 
     def test_landsat_clear_fraction_falls_after_masking(self, landsat_scene):
-        ds = eeo.load_landsat(str(landsat_scene), bands=["red", "qa_pixel"])
+        ds = eeo.load_landsat(str(landsat_scene), bands=["red", "qa_pixel"], reflectance=False)
         before = ds.clear_fraction()
         after = ds.mask_clouds().clear_fraction()
         assert 0.0 < after < before < 1.0, "a real scene has both fill and cloud"
@@ -325,7 +331,7 @@ class TestClearFractionOnRealScenes:
     def test_landsat_clear_fraction_matches_the_mask_it_was_told_about(self, landsat_scene):
         # The fraction must be the complement of what mask_clouds actually
         # wrote, not an independently drifting number.
-        ds = eeo.load_landsat(str(landsat_scene), bands=["red", "qa_pixel"])
+        ds = eeo.load_landsat(str(landsat_scene), bands=["red", "qa_pixel"], reflectance=False)
         masked = ds.mask_clouds()
         nodata_pixels = (masked.read() == 0).any(axis=0)
         assert masked.clear_fraction() == pytest.approx(1.0 - nodata_pixels.mean())
@@ -334,11 +340,11 @@ class TestClearFractionOnRealScenes:
         # Why the docstring warns against reading a whole-scene clear fraction
         # as cloudiness: a north-up grid over a rotated WRS-2 footprint is
         # heavily fill before any cloud is masked.
-        ds = eeo.load_landsat(str(landsat_scene), bands=["red"])
+        ds = eeo.load_landsat(str(landsat_scene), bands=["red"], reflectance=False)
         assert ds.clear_fraction() < 0.9
 
     def test_sentinel2_clear_fraction_is_high_on_a_clear_tile(self, sentinel2_scene):
-        ds = eeo.load_sentinel2(str(sentinel2_scene), bands=["red", "scl"])
+        ds = eeo.load_sentinel2(str(sentinel2_scene), bands=["red", "scl"], reflectance=False)
         assert ds.mask_clouds().clear_fraction() > 0.9
 
 
@@ -394,8 +400,11 @@ def sentinel2_red_nir(sentinel2_scene):
 
     60 m is the coarsest resolution the product carries, which keeps the tile
     to 1830x1830 while still decoding real JP2 imagery over the real footprint.
+    Loaded as raw DN so integer wrap and histogram-percentile checks run.
     """
-    return eeo.load_sentinel2(str(sentinel2_scene), bands=["red", "nir"], resolution=60)
+    return eeo.load_sentinel2(
+        str(sentinel2_scene), bands=["red", "nir"], resolution=60, reflectance=False
+    )
 
 
 @pytest.fixture(scope="module")
@@ -405,9 +414,10 @@ def landsat_red_nir(landsat_scene):
     Loaded whole rather than through a ``bbox``, because the point is the
     off-swath fill: a Landsat scene is rotated inside its bounding box, so
     roughly a third of the grid is nodata arranged as four diagonal corners
-    that no block seam can avoid crossing.
+    that no block seam can avoid crossing. Loaded as raw DN so integer wrap
+    and histogram-percentile checks run.
     """
-    return eeo.load_landsat(str(landsat_scene), bands=["red", "nir08"])
+    return eeo.load_landsat(str(landsat_scene), bands=["red", "nir08"], reflectance=False)
 
 
 @pytest.fixture(scope="module")

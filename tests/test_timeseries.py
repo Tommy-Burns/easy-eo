@@ -1204,6 +1204,52 @@ AFTER_04_00 = dt.datetime(2022, 6, 1, tzinfo=UTC)
 ALSO_AFTER_04_00 = dt.datetime(2022, 7, 1, tzinfo=UTC)
 
 
+def test_a_series_spanning_baseline_04_00_converts_when_coefficients_exist():
+    pre = eeo.load_array(
+        np.full((4, 4), 2000, dtype="uint16"),
+        transform=transform(),
+        crs=SCENE_CRS,
+        nodata=0,
+        timestamp=BEFORE_04_00,
+        band_names=["red"],
+        attrs={
+            "mission": "Sentinel-2",
+            "processing_baseline": "03.00",
+            "band_ids": ["B04"],
+            "quantification_value": 10000.0,
+            "band_offsets": {},
+        },
+    )
+    post = eeo.load_array(
+        np.full((4, 4), 3000, dtype="uint16"),
+        transform=transform(),
+        crs=SCENE_CRS,
+        nodata=0,
+        timestamp=AFTER_04_00,
+        band_names=["red"],
+        attrs={
+            "mission": "Sentinel-2",
+            "processing_baseline": "05.11",
+            "band_ids": ["B04"],
+            "quantification_value": 10000.0,
+            "band_offsets": {"B04": -1000.0},
+        },
+    )
+
+    # No warning because both timesteps are harmonized to reflectance.
+    ts = eeo.time_series([pre, post])
+    assert np.allclose(ts[0].to_array()[0], 0.2)
+    assert np.allclose(ts[1].to_array()[0], 0.2)
+    assert ts[0].attrs["radiometry"] == "reflectance"
+    assert ts[1].attrs["radiometry"] == "reflectance"
+
+    # Opting out of conversion keeps raw DN and warns.
+    with pytest.warns(UserWarning, match="baseline 04.00"):
+        raw_ts = eeo.time_series([pre, post], reflectance=False)
+    assert raw_ts[0].to_array().dtype == np.uint16
+    assert raw_ts[1].to_array().dtype == np.uint16
+
+
 def test_a_series_spanning_baseline_04_00_warns():
     with pytest.warns(UserWarning, match="baseline 04.00"):
         eeo.time_series([s2_scene(BEFORE_04_00), s2_scene(AFTER_04_00)])
@@ -1464,3 +1510,18 @@ def test_the_stack_needs_no_alignment_flags(season_stack):
 
     assert ts.reference is ts[0]
     assert all(ds.get_transform() == ts.transform for ds in ts)
+
+
+def test_time_series_harmonizes_stac_scaling_metadata():
+    t0 = eeo.load_array(
+        np.full((2, 2), 2500, dtype=np.uint16),
+        transform=from_origin(0, 20, 10, 10),
+        crs="EPSG:32632",
+        timestamp=dt.datetime(2024, 6, 1, tzinfo=UTC),
+        band_names=["red"],
+        attrs={"stac_scaling": {"red": (0.0001, -0.1)}},
+    )
+    ts = EEOTimeSeries([t0])
+    assert ts[0].attrs["radiometry"] == "reflectance"
+    assert np.allclose(ts[0].to_array()[0], 0.15)
+    ts.close()

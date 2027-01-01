@@ -306,11 +306,35 @@ def build_safe(
                 band=band,
             )
 
+    full_spectral = """
+      <Spectral_Information_List>
+        <Spectral_Information bandId="0" physicalBand="B1"/>
+        <Spectral_Information bandId="1" physicalBand="B2"/>
+        <Spectral_Information bandId="2" physicalBand="B3"/>
+        <Spectral_Information bandId="3" physicalBand="B4"/>
+        <Spectral_Information bandId="7" physicalBand="B8"/>
+        <Spectral_Information bandId="8" physicalBand="B8A"/>
+        <Spectral_Information bandId="11" physicalBand="B11"/>
+        <Spectral_Information bandId="12" physicalBand="B12"/>
+      </Spectral_Information_List>"""
+    full_offsets = """
+      <BOA_ADD_OFFSET_VALUES_LIST>
+        <BOA_ADD_OFFSET band_id="0">-1000</BOA_ADD_OFFSET>
+        <BOA_ADD_OFFSET band_id="1">-1000</BOA_ADD_OFFSET>
+        <BOA_ADD_OFFSET band_id="2">-1000</BOA_ADD_OFFSET>
+        <BOA_ADD_OFFSET band_id="3">-1000</BOA_ADD_OFFSET>
+        <BOA_ADD_OFFSET band_id="7">-1000</BOA_ADD_OFFSET>
+        <BOA_ADD_OFFSET band_id="8">-1000</BOA_ADD_OFFSET>
+        <BOA_ADD_OFFSET band_id="11">-1000</BOA_ADD_OFFSET>
+        <BOA_ADD_OFFSET band_id="12">-1000</BOA_ADD_OFFSET>
+      </BOA_ADD_OFFSET_VALUES_LIST>"""
     (safe / f"MTD_MSIL{level}.xml").write_text(
         manifest_xml(
             level=level,
             product_type=product_type,
             image_files=entries,
+            spectral=full_spectral,
+            offsets=full_offsets,
             special_values=special_values,
         )
     )
@@ -387,6 +411,23 @@ def landsat_groups(
     """
     if mission_prefix:
         product_id = mission_prefix + product_id[4:]
+    sr_params = {}
+    st_params = {}
+    for token in tokens:
+        if token.startswith("SR_B"):
+            band_num = token.removeprefix("SR_B")
+            sr_params[f"REFLECTANCE_MULT_BAND_{band_num}"] = "2.75e-05"
+            sr_params[f"REFLECTANCE_ADD_BAND_{band_num}"] = "-0.2"
+        elif token.startswith("ST_"):
+            st_params[f"TEMPERATURE_MULT_BAND_{token}"] = "0.00341802"
+            st_params[f"TEMPERATURE_ADD_BAND_{token}"] = "149.0"
+    if "REFLECTANCE_MULT_BAND_4" not in sr_params:
+        sr_params["REFLECTANCE_MULT_BAND_4"] = "2.75e-05"
+        sr_params["REFLECTANCE_ADD_BAND_4"] = "-0.2"
+    if not st_params:
+        st_params["TEMPERATURE_MULT_BAND_ST_B10"] = "0.00341802"
+        st_params["TEMPERATURE_ADD_BAND_ST_B10"] = "149.0"
+
     return {
         "PRODUCT_CONTENTS": {
             "LANDSAT_PRODUCT_ID": product_id,
@@ -405,14 +446,8 @@ def landsat_groups(
             # USGS writes seven fractional digits.
             "SCENE_CENTER_TIME": "10:04:22.1183580Z",
         },
-        "LEVEL2_SURFACE_REFLECTANCE_PARAMETERS": {
-            "REFLECTANCE_MULT_BAND_4": "2.75e-05",
-            "REFLECTANCE_ADD_BAND_4": "-0.2",
-        },
-        "LEVEL2_SURFACE_TEMPERATURE_PARAMETERS": {
-            "TEMPERATURE_MULT_BAND_ST_B10": "0.00341802",
-            "TEMPERATURE_ADD_BAND_ST_B10": "149.0",
-        },
+        "LEVEL2_SURFACE_REFLECTANCE_PARAMETERS": sr_params,
+        "LEVEL2_SURFACE_TEMPERATURE_PARAMETERS": st_params,
         # The Level-1 record repeats the same key names with different values.
         # Everything above must win over everything here.
         "LEVEL1_PROCESSING_RECORD": {

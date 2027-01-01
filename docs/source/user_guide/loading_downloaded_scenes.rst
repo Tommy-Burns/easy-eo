@@ -48,9 +48,10 @@ Landsat is the same call:
 
 .. important::
 
-   Both return the product's **stored integers**, not reflectance — the same
-   values QGIS shows when you open the file. See
-   `What the values mean`_ before computing an index from them.
+   Both return **physical units by default** (``reflectance=True``): ``float32``
+   surface reflectance with nodata as ``NaN``, and Kelvin for Landsat thermal
+   bands. Pass ``reflectance=False`` to read the product's stored ``uint16``
+   digital numbers instead. See `What the values mean`_.
 
 -----
 
@@ -323,13 +324,26 @@ the filename, so renaming a product cannot talk the loader into the wrong one.
 What the values mean
 --------------------
 
-**A load returns the product's stored integers.** Not reflectance — the digital
-numbers the file holds, which are the same values QGIS shows. This is true of
-:func:`~eeo.load_sentinel2`, :func:`~eeo.load_landsat`, and
-:meth:`~eeo.io.STACItem.load` alike: the assets declare a scale of ``1.0`` and
-an offset of ``0.0`` to GDAL.
+**By default (``reflectance=True``), loaders convert digital numbers to physical
+units** via :func:`~eeo.to_reflectance`: ``float32`` surface reflectance for
+optical bands (with nodata masked to ``NaN`` before arithmetic) and Kelvin for
+Landsat thermal bands (``ST_B10`` / ``ST_B6``). Valid negative values from
+Sentinel-2 baseline 04.00+ (e.g. dark water where ``0 < DN < 1000``) are kept
+as-is rather than clamped to zero. Quality and ancillary bands (``SCL``,
+``QA_PIXEL``, ``AOT``, ``WVP``, ``TCI``, etc.) pass through unscaled.
 
-Converting is one line, and each mission encodes differently:
+Pass ``reflectance=False`` to read the product's raw stored integers instead
+(the values QGIS shows when you open the file):
+
+.. code-block:: python
+
+   scene = eeo.load_sentinel2(path="S2B_MSIL2A_….SAFE", bands=["red", "nir"])
+   raw = eeo.load_sentinel2(
+       path="S2B_MSIL2A_….SAFE", bands=["red", "nir"], reflectance=False
+   )
+   refl = raw.to_reflectance()
+
+The underlying per-mission encodings are:
 
 .. list-table::
    :header-rows: 1
@@ -338,24 +352,29 @@ Converting is one line, and each mission encodes differently:
    * - Product
      - Conversion
    * - Sentinel-2 L2A, baseline 04.00 and later
-     - ``reflectance = DN * 1e-4 - 0.1``
+     - ``reflectance = (DN + BOA_ADD_OFFSET) / BOA_QUANTIFICATION_VALUE`` (typically ``DN * 1e-4 - 0.1``)
    * - Sentinel-2 L2A, before baseline 04.00
-     - ``reflectance = DN * 1e-4``
+     - ``reflectance = DN / BOA_QUANTIFICATION_VALUE`` (typically ``DN * 1e-4``)
    * - Landsat C2 L2 surface reflectance
      - ``reflectance = DN * 2.75e-5 - 0.2``
    * - Landsat C2 L2 surface temperature
      - ``kelvin = DN * 0.00341802 + 149.0``
 
-The coefficients for the product in hand travel on the result, so you do not
-have to hardcode them:
+The coefficients for the product in hand travel on ``attrs``, and converted
+datasets record ``attrs["radiometry"]`` and per-band ``attrs["units"]``:
 
 .. code-block:: python
 
-   scene = eeo.load_sentinel2(path="S2B_MSIL2A_….SAFE", bands=["red", "nir"])
-   reflectance = scene * 1e-4 - 0.1        # baseline 04.00 and later
-
+   scene.attrs["radiometry"]               # 'reflectance'
    scene.attrs["processing_baseline"]      # '05.XX'
    scene.attrs["band_offsets"]             # {'B04': -1000.0, ...}
+
+.. note::
+
+   Because ``reflectance=True`` produces ``float32`` arrays, exact percentile
+   operations (``normalize_percentile``, ``get_percentile_pixel``) read the
+   band into memory instead of using the integer streaming histogram in
+   :func:`~eeo.core.streaming.valid_percentiles`.
 
 .. warning::
 

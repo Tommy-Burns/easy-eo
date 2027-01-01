@@ -45,8 +45,16 @@ from eeo.core.core import EEORasterDataset
 from eeo.core.exceptions import ValidationError
 from eeo.core.loader import load_array
 from eeo.core.types import ResamplingMethod
+from eeo.io._bands import SENTINEL2, landsat_bands, resolve_band
 from eeo.io._dedupe import deduplicate_items, processed_at
 from eeo.io._stacking import read_onto_common_grid
+
+# Official Sentinel-2 L2A radiometric encoding used when a catalog supplies
+# processing_baseline without per-asset raster:bands scale/offset.
+# https://sentiwiki.copernicus.eu/web/s2-processing
+_S2_DEFAULT_QUANTIFICATION = 10000.0
+_S2_POST_0400_OFFSET = -1000.0
+_LANDSAT_MISSION_RE = re.compile(r"^landsat\s+(\d+)$", re.IGNORECASE)
 
 #: Microsoft Planetary Computer's STAC API — the default ``catalog`` for
 #: :func:`stac_search`, and the only catalog contacted unless another is given.
@@ -242,6 +250,121 @@ def _processing_baseline(properties: Mapping[str, Any]) -> str | None:
         if isinstance(value, (str, int, float)) and str(value).strip():
             return str(value).strip()
     return None
+
+
+def _band_table_for_mission(mission: str | None) -> dict[str, Any] | None:
+    """Return the band table matching a normalised mission string, or None."""
+    if not mission:
+        return None
+    if mission == "Sentinel-2":
+        return SENTINEL2
+    match = _LANDSAT_MISSION_RE.match(mission)
+    if match is not None:
+        try:
+            return landsat_bands(int(match.group(1)))
+        except ValidationError:
+            return None
+    return None
+
+
+def _asset_raster_scaling(asset: Any) -> tuple[float, float] | None:
+    """Extract ``(scale, offset)`` from a STAC asset's ``raster:bands`` metadata."""
+    extra = getattr(asset, "extra_fields", None)
+    if not isinstance(extra, Mapping):
+        return None
+    raster_bands = extra.get("raster:bands")
+    if not isinstance(raster_bands, (list, tuple)) or not raster_bands:
+        return None
+    entry = raster_bands[0]
+    if not isinstance(entry, Mapping) or "scale" not in entry:
+        return None
+    try:
+        scale = float(entry["scale"])
+        offset = float(entry.get("offset", 0.0))
+    except (TypeError, ValueError):
+        return None
+    if scale == 1.0 and offset == 0.0:
+        return None
+    return (scale, offset)
+
+
+def _radiometry_attrs(
+    assets: Mapping[str, Any],
+    keys: Sequence[str],
+    sensor_attrs: Mapping[str, Any],
+    properties: Mapping[str, Any] | None = None,
+) -> tuple[dict[str, Any], bool]:
+    """Build ``band_ids`` and scaling attrs from STAC item/asset metadata.
+
+    Returns ``(attrs, has_scaling)`` where ``has_scaling`` is True when the
+    catalog supplied enough information to convert digital numbers to physical
+    units (either ``raster:bands`` scale/offset or a Sentinel-2 processing
+    baseline).
+
+    When an Earth Search Sentinel-2 item sets
+    ``earthsearch:boa_offset_applied: true``, the ``-1000`` BOA offset is
+    already baked into the stored DN values even though ``raster:bands`` may
+    still advertise ``offset: -0.1``; the offset is forced to ``0.0`` to avoid
+    subtracting it twice.
+    """
+    mission = sensor_attrs.get("mission")
+    table = _band_table_for_mission(mission if isinstance(mission, str) else None)
+    boa_offset_applied = (
+        mission == "Sentinel-2"
+        and properties is not None
+        and properties.get("earthsearch:boa_offset_applied") is True
+    )
+
+    band_ids: list[str] = []
+    stac_scaling: dict[str, tuple[float, float]] = {}
+    resolved_infos: list[Any] = []
+    for key in keys:
+        info = None
+        if table is not None:
+            try:
+                info = resolve_band(key, table)
+            except ValidationError:
+                info = None
+        resolved_infos.append(info)
+        band_ids.append(info.band_id if info is not None else key)
+        if info is not None and info.kind in ("quality", "ancillary"):
+            continue
+        pair = _asset_raster_scaling(assets[key])
+        if pair is not None:
+            scale, offset = pair
+            if boa_offset_applied:
+                offset = 0.0
+            stac_scaling[key] = (scale, offset)
+
+    attrs: dict[str, Any] = {}
+    if table is not None:
+        attrs["band_ids"] = band_ids
+
+    if stac_scaling:
+        attrs["stac_scaling"] = stac_scaling
+        return attrs, True
+
+    baseline = sensor_attrs.get("processing_baseline")
+    if mission == "Sentinel-2" and baseline is not None:
+        try:
+            baseline_num = float(str(baseline).strip())
+        except ValueError:
+            baseline_num = float("nan")
+        if baseline_num == baseline_num:  # not NaN
+            attrs["quantification_value"] = _S2_DEFAULT_QUANTIFICATION
+            if baseline_num >= 4.0 and not boa_offset_applied:
+                attrs["band_offsets"] = {
+                    info.band_id: _S2_POST_0400_OFFSET
+                    for info in resolved_infos
+                    if info is not None and info.kind == "reflectance"
+                }
+            else:
+                attrs["band_offsets"] = {}
+            return attrs, any(
+                info is not None and info.kind == "reflectance" for info in resolved_infos
+            )
+
+    return attrs, False
 
 
 def _sensor_attrs(properties: Mapping[str, Any]) -> dict[str, Any]:
@@ -503,6 +626,7 @@ class STACItem:
         crop: bool = True,
         mask: bool = False,
         resampling: ResamplingMethod | Any = "nearest",
+        reflectance: bool = True,
     ) -> EEORasterDataset:
         """Read one or more of the item's assets into a raster dataset.
 
@@ -541,6 +665,14 @@ class STACItem:
             Method used when an asset has to be resampled onto the first
             asset's grid — a Sentinel-2 20 m band stacked with a 10 m one, for
             instance. Nearest neighbour by default so values are never blended.
+        reflectance : bool, default True
+            If True and the item carries scaling metadata (per-asset
+            ``raster:bands`` ``scale`` / ``offset`` or a Sentinel-2 processing
+            baseline), convert optical bands to ``float32`` surface reflectance
+            and thermal bands to Kelvin (with nodata masked to ``NaN`` before
+            arithmetic; quality and ancillary bands pass through unscaled).
+            If False, or when the item publishes no scaling metadata, return
+            the assets' stored values unchanged.
 
         Returns
         -------
@@ -623,6 +755,11 @@ class STACItem:
             resampling=resampling_enum,
         )
 
+        sensor_attrs = _sensor_attrs(self.properties)
+        rad_attrs, has_scaling = _radiometry_attrs(
+            self.assets, keys, sensor_attrs, properties=self.properties
+        )
+
         dataset = load_array(
             stacked,
             transform=grid.transform,
@@ -633,11 +770,16 @@ class STACItem:
                 "stac_item": self.id,
                 "stac_collection": self.collection,
                 "stac_assets": list(keys),
-                **_sensor_attrs(self.properties),
+                **sensor_attrs,
+                **rad_attrs,
             },
             band_names=band_names,
         )
         dataset = dataset.to_rasterio()
+
+        if reflectance and has_scaling:
+            dataset = dataset.to_reflectance()
+            nodata = dataset.get_metadata()["nodata"]
 
         if mask:
             # Reuse the vector clip, which reprojects the geometry onto the

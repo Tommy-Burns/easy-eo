@@ -9,6 +9,42 @@ are called out under a **Breaking** heading.
 
 ## [Unreleased]
 
+### Breaking
+
+- `load_sentinel2()` and `load_landsat()` now convert reflectance and thermal
+  bands to physical units by default (`reflectance=True`), returning `float32`
+  surface reflectance (and Kelvin for Landsat `ST_B10` / `ST_B6`) with `NaN`
+  nodata instead of stored `uint16` digital numbers. Quality/ancillary-only
+  requests keep their stored integer dtype. Pass `reflectance=False` to
+  retrieve raw digital numbers.
+
+### Added
+
+- `to_reflectance()` chainable operation (`eeo.preprocessing.radiometry`)
+  converting Sentinel-2 Level-2A and Landsat Collection 2 Level-2 stored
+  digital numbers to `float32` surface reflectance — and Landsat surface
+  temperature bands (`ST_B10` on Landsat 8–9, `ST_B6` on Landsat 4–7) to
+  Kelvin — block-wise using the coefficients in `attrs`. Nodata pixels in
+  scaled bands are masked to `NaN` before arithmetic, valid negative
+  post-04.00 Sentinel-2 reflectance values are preserved, quality and ancillary
+  bands pass through unchanged, per-band `attrs["units"]` and
+  `attrs["radiometry"]` are recorded, and missing coefficients or repeated
+  conversions raise `ValidationError`.
+- `STACItem.load()` and `EEOTimeSeries.from_stac()` now accept
+  `reflectance: bool = True`, record `band_ids` in `attrs`, and apply
+  radiometric conversion automatically when the catalog provides per-asset
+  `raster:bands` (`scale`/`offset`) or a Sentinel-2 processing baseline.
+- `EEOTimeSeries` now accepts `reflectance: bool = True`, converts raw-DN
+  timesteps that carry scaling metadata to `float32` physical units, and only
+  emits the Sentinel-2 baseline 04.00 warning for unconverted raw-DN series
+  (or scenes lacking scaling metadata).
+
+### Changed
+
+- Updated the `evi()` docstring and spectral indices user guide to state that
+  indices expect surface reflectance and point to `to_reflectance()` instead of
+  dividing by `10000`.
+
 ## [0.6.0] - 2026-09-28
 
 ### Added

@@ -124,9 +124,12 @@ default index ``1``).
    ``ndwi`` here is McFeeters' **water** NDWI ``(Green - NIR)``. The moisture
    variant ``(NIR - SWIR1)`` is exposed separately as :meth:`ndmi`.
 
-   ``evi`` expects surface reflectance scaled to roughly ``[0, 1]``. If your
-   bands are integer DN or reflectance scaled by 10000, rescale first, e.g.
-   ``scene.divide(other=10000).evi(red=3, blue=1, nir=4)``.
+   Spectral indices assume surface reflectance (typically near ``[0, 1]``).
+   :func:`~eeo.load_sentinel2`, :func:`~eeo.load_landsat`, and STAC loaders
+   with scaling metadata convert to reflectance by default. If you loaded raw
+   digital numbers with ``reflectance=False``, convert them first with
+   :meth:`~eeo.core.core.EEORasterDataset.to_reflectance` (e.g.
+   ``scene.to_reflectance().evi(red="red", blue="blue", nir="nir")``).
 
    ``savi`` takes a soil-brightness factor ``soil_factor`` (``L``): ``0`` for
    dense cover (then SAVI equals NDVI), ``1`` for very sparse cover, ``0.5``
