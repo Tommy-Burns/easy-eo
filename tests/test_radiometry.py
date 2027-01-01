@@ -429,3 +429,185 @@ class TestValidationAndStreaming:
         assert refl.attrs["radiometry"] == "reflectance"
         expected_red = (raw.to_array()[0].astype(np.float64) - 1000.0) / 10000.0
         np.testing.assert_allclose(refl.to_array()[0], expected_red, rtol=1e-6, atol=1e-6)
+
+
+class TestRadiometryEdgeCases:
+    def test_sentinel2_invalid_quantification_and_offset_raise(self):
+        bad_q = _s2_dataset(
+            np.full((2, 2), 2000, dtype=np.uint16),
+            band_names=["red"],
+            band_ids=["B04"],
+            quantification="not-a-number",
+        )
+        with pytest.raises(ValidationError, match="quantification_value"):
+            bad_q.to_reflectance()
+
+        zero_q = _s2_dataset(
+            np.full((2, 2), 2000, dtype=np.uint16),
+            band_names=["red"],
+            band_ids=["B04"],
+            quantification=0,
+        )
+        with pytest.raises(ValidationError, match="non-zero"):
+            zero_q.to_reflectance()
+
+        bad_off = _s2_dataset(
+            np.full((2, 2), 2000, dtype=np.uint16),
+            band_names=["red"],
+            band_ids=["B04"],
+            offsets={"B04": "bad"},
+        )
+        with pytest.raises(ValidationError, match="BOA_ADD_OFFSET"):
+            bad_off.to_reflectance()
+
+    def test_landsat_invalid_scaling_pairs_raise(self):
+        bad_len = _landsat_dataset(
+            np.full((2, 2), 10000, dtype=np.uint16),
+            band_names=["red"],
+            band_ids=["SR_B4"],
+            reflectance_scaling={"SR_B4": (2.75e-5,)},
+        )
+        with pytest.raises(ValidationError, match="pair"):
+            bad_len.to_reflectance()
+
+        bad_num = _landsat_dataset(
+            np.full((2, 2), 10000, dtype=np.uint16),
+            band_names=["red"],
+            band_ids=["SR_B4"],
+            reflectance_scaling={"SR_B4": ("bad", -0.2)},
+        )
+        with pytest.raises(ValidationError, match="must be numbers"):
+            bad_num.to_reflectance()
+
+    def test_stac_scaling_edge_cases_and_unknown_mission(self):
+        assert radiometry._stac_scaling_for({"stac_scaling": {}}, 0, ["red"], None) is None
+
+        # Unknown mission with stac_scaling still converts scaled assets and
+        # leaves unlisted assets unscaled.
+        ds = eeo.load_array(
+            np.stack([np.full((2, 2), 2500, dtype=np.uint16), np.full((2, 2), 7, dtype=np.uint16)]),
+            transform=TRANSFORM,
+            crs="EPSG:32632",
+            band_names=["red", "mask"],
+            attrs={
+                "mission": "CustomSat",
+                "stac_assets": [None, "mask"],
+                "stac_scaling": {"red": (0.0001, -0.1)},
+            },
+        )
+        out = ds.to_reflectance()
+        data = out.to_array()
+        assert np.allclose(data[0], 0.15)
+        assert np.all(data[1] == 7.0)
+        assert out.attrs["units"] == {"red": "reflectance"}
+
+        # Known mission with unknown band name falls back to stac_scaling.
+        ds_fallback = eeo.load_array(
+            np.full((2, 2), 3000, dtype=np.uint16),
+            transform=TRANSFORM,
+            crs="EPSG:32632",
+            band_names=[None],
+            attrs={
+                "mission": "Sentinel-2",
+                "band_ids": [" "],
+                "stac_assets": ["custom_key"],
+                "stac_scaling": {"custom_key": (0.0001, 0.0)},
+            },
+        )
+        assert np.allclose(ds_fallback.to_reflectance().to_array()[0], 0.30)
+
+        # Resolve via band_id/common_name when stac_assets and band_names are absent.
+        ds_by_id = eeo.load_array(
+            np.full((2, 2), 2000, dtype=np.uint16),
+            transform=TRANSFORM,
+            crs="EPSG:32632",
+            attrs={
+                "mission": "Sentinel-2",
+                "band_ids": ["B04"],
+                "stac_scaling": {"B04": (0.0001, 0.0)},
+            },
+        )
+        assert np.allclose(ds_by_id.to_reflectance().to_array()[0], 0.20)
+
+        # Invalid stac_scaling pair length and non-numeric values raise.
+        bad_len = eeo.load_array(
+            np.full((2, 2), 2000, dtype=np.uint16),
+            transform=TRANSFORM,
+            crs="EPSG:32632",
+            band_names=["red"],
+            attrs={"stac_scaling": {"red": (0.0001,)}},
+        )
+        with pytest.raises(ValidationError, match="pair"):
+            bad_len.to_reflectance()
+
+        bad_num = eeo.load_array(
+            np.full((2, 2), 2000, dtype=np.uint16),
+            transform=TRANSFORM,
+            crs="EPSG:32632",
+            band_names=["red"],
+            attrs={"stac_scaling": {"red": ("bad", 0.0)}},
+        )
+        with pytest.raises(ValidationError, match="must be numbers"):
+            bad_num.to_reflectance()
+
+    def test_nan_nodata_and_missing_band_label_lookup(self):
+        arr = np.array([[2000.0, np.nan]], dtype=np.float32)
+        ds = _s2_dataset(
+            arr,
+            band_names=[None],
+            band_ids=["B04"],
+            nodata=float("nan"),
+            offsets={"B04": S2_BOA_OFFSET},
+        )
+        out = ds.to_reflectance()
+        data = out.to_array()
+        assert np.allclose(data[0, 0, 0], 0.10)
+        assert np.isnan(data[0, 0, 1])
+
+        # Fall back to band_names when band_ids entry is empty.
+        ds_name = _s2_dataset(
+            np.array([[2000]], dtype=np.uint16),
+            band_names=["red"],
+            band_ids=[""],
+            offsets={"B04": S2_BOA_OFFSET},
+        )
+        assert np.allclose(ds_name.to_reflectance().to_array()[0], 0.10)
+
+        # Missing both band_ids and band_names still reports a clean error.
+        ds_blank = _s2_dataset(
+            np.array([[2000]], dtype=np.uint16),
+            band_names=[""],
+            band_ids=[],
+            offsets={"B04": S2_BOA_OFFSET},
+        )
+        with pytest.raises(ValidationError, match="band 1"):
+            ds_blank.to_reflectance()
+
+        # Short band_names list is handled safely in both helpers.
+        assert radiometry._band_info(radiometry.SENTINEL2, 1, ["B04", "B08"], ["red"]).band_id == (
+            "B08"
+        )
+        step = radiometry._stac_scaling_for(
+            {"stac_scaling": {"B08": (0.0001, 0.0)}}, 1, ["red"], radiometry.SENTINEL2["nir"]
+        )
+        assert step is not None and step.scale == 0.0001
+
+    def test_write_failure_closes_memory_file_and_reraises(self, monkeypatch):
+        ds = _s2_dataset(
+            np.full((4, 4), 2000, dtype=np.uint16),
+            band_names=["red"],
+            band_ids=["B04"],
+            offsets={"B04": S2_BOA_OFFSET},
+        )
+
+        def boom(*args, **kwargs):
+            raise RuntimeError("disk failure")
+
+        monkeypatch.setattr(radiometry, "_scale_band", boom)
+        with pytest.raises(RuntimeError, match="disk failure"):
+            ds.to_reflectance()
+
+        rio_ds = ds.to_rasterio()
+        monkeypatch.setattr(radiometry.rio.io.MemoryFile, "open", boom)
+        with pytest.raises(RuntimeError, match="disk failure"):
+            rio_ds.to_reflectance()

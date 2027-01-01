@@ -1510,3 +1510,18 @@ def test_the_stack_needs_no_alignment_flags(season_stack):
 
     assert ts.reference is ts[0]
     assert all(ds.get_transform() == ts.transform for ds in ts)
+
+
+def test_time_series_harmonizes_stac_scaling_metadata():
+    t0 = eeo.load_array(
+        np.full((2, 2), 2500, dtype=np.uint16),
+        transform=from_origin(0, 20, 10, 10),
+        crs="EPSG:32632",
+        timestamp=dt.datetime(2024, 6, 1, tzinfo=UTC),
+        band_names=["red"],
+        attrs={"stac_scaling": {"red": (0.0001, -0.1)}},
+    )
+    ts = EEOTimeSeries([t0])
+    assert ts[0].attrs["radiometry"] == "reflectance"
+    assert np.allclose(ts[0].to_array()[0], 0.15)
+    ts.close()

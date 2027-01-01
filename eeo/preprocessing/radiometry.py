@@ -401,19 +401,18 @@ def to_reflectance(ds: EEORasterDataset) -> EEORasterDataset:
     result.timestamp = ds.timestamp
     result.band_names = ds.band_names
     result.attrs = dict(ds.attrs)
-    if any_scaled:
-        has_refl = any(step.kind == "reflectance" for step in plan)
-        has_temp = any(step.kind == "temperature" for step in plan)
-        if has_refl and has_temp:
-            result.attrs["radiometry"] = "reflectance+temperature"
-        elif has_temp:
-            result.attrs["radiometry"] = "temperature"
-        else:
-            result.attrs["radiometry"] = "reflectance"
-        units: dict[str, str] = {}
-        for idx, step in enumerate(plan):
-            if step.unit is not None:
-                label = ds.band_names[idx] or f"band_{idx + 1}"
-                units[label] = step.unit
-        result.attrs["units"] = units
+    has_refl = any(step.kind == "reflectance" for step in plan)
+    has_temp = any(step.kind == "temperature" for step in plan)
+    if has_refl and has_temp:
+        result.attrs["radiometry"] = "reflectance+temperature"
+    elif has_temp:
+        result.attrs["radiometry"] = "temperature"
+    else:
+        result.attrs["radiometry"] = "reflectance"
+    units: dict[str, str] = {}
+    for idx, step in enumerate(plan):
+        if step.unit is not None:
+            label = ds.band_names[idx] or f"band_{idx + 1}"
+            units[label] = step.unit
+    result.attrs["units"] = units
     return result

@@ -773,3 +773,30 @@ class TestSTACRadiometry:
         assert raw_ts[0].to_array().dtype == np.uint16
         assert np.all(raw_ts[0].to_array()[0] == 2000)
         assert np.all(raw_ts[1].to_array()[0] == 3000)
+
+    def test_radiometry_helpers_handle_malformed_and_identity_metadata(self, tmp_path):
+        from eeo.io.stac import _asset_raster_scaling, _band_table_for_mission
+
+        assert _band_table_for_mission("Landsat 99") is None
+        assert _band_table_for_mission("MODIS") is None
+
+        class DummyAsset:
+            def __init__(self, extra_fields):
+                self.extra_fields = extra_fields
+
+        assert _asset_raster_scaling(DummyAsset({"raster:bands": [{"offset": -0.1}]})) is None
+        assert _asset_raster_scaling(DummyAsset({"raster:bands": [{"scale": "bad"}]})) is None
+        assert (
+            _asset_raster_scaling(DummyAsset({"raster:bands": [{"scale": 1.0, "offset": 0.0}]}))
+            is None
+        )
+
+        item = eeo.io.STACItem(
+            FakeItem(
+                {"B04": write_asset(tmp_path / "B04.tif", fill=3000)},
+                properties={"platform": "Sentinel-2B", "s2:processing_baseline": "invalid"},
+            )
+        )
+        ds = item.load(["B04"])
+        assert ds.to_array().dtype == np.uint16
+        assert "radiometry" not in ds.attrs
